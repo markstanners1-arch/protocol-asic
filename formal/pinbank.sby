@@ -1,0 +1,35 @@
+[tasks]
+prove       tt
+prove_crc   crc
+cover       tt
+
+[options]
+prove: mode prove
+prove: depth 6
+prove_crc: mode prove
+prove_crc: depth 6
+cover: mode cover
+cover: depth 8
+
+[engines]
+prove: smtbmc boolector
+prove_crc: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+tt:  read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v pinbank_props.sv --top pinbank_top -G CRC=0
+crc: read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v pinbank_props.sv --top pinbank_top -G CRC=1
+# cut the engines out: what each engine wants on the pins, and whether it has something for the host, are left free
+cutpoint w:dut.e_out_val w:dut.e_out_dir w:dut.slot_rx
+prep -top pinbank_top
+
+[files]
+src/cluster.v
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+pinbank_props.sv

@@ -23,27 +23,31 @@ The test, in order:
 PASS = the address answered and every byte of every write was acked (the voltages and the scope trace are checked by meter and scope).
 Run:  pwsh D:/ProtocolASIC/pico/run.ps1 -Script mcp4725.py -Seconds 40"""
 import time
-from chip_host import Chip, wrap_reg, ENG_A, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_TX, R_RX, R_FILTER
-from programs import PROGRAMS, LABELS
+from chip_host import Chip, ENG_A, R_TX, R_RX, R_FILTER
+from programs import LABELS
 
-CHIP_HZ = 12_000_000
+try:
+    CHIP_HZ
+except NameError:
+    CHIP_HZ = 50_000_000                   # the Mojo v3 (instruction set v1.0); 40_000_000 the Colorlight i9
 SCL, SDA = 2, 3
 KHZ = 400                              # the MCP4725 takes 400 kHz; so do the AT24Cs sharing the bus
 VDD = 3.3
 STEPS = 64
-RAMP_S = 10
+try:
+    RAMP_S
+except NameError:
+    RAMP_S = 10                        # seconds of each waveform
+try:
+    HOLD_S
+except NameError:
+    HOLD_S = 3                         # seconds at each level to meter
 
 chip = Chip(CHIP_HZ)
 L = LABELS["i2c_master"]
-words, wb, wt = PROGRAMS["i2c_master"]
-chip.stop(ENG_A)
 chip.write(ENG_A, R_FILTER, 0)
-chip.load_program(ENG_A, words)
-chip.write(ENG_A, R_CLKDIV, round(CHIP_HZ / (10 * KHZ * 1000)) - 1)              # 10 ticks a bit
-chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-chip.write(ENG_A, R_OUTCFG, SDA | (1 << 5) | (SDA << 10))                        # out and set = SDA
-chip.write(ENG_A, R_MISC, 1 | (SCL << 3) | (1 << 8) | (1 << 10) | (1 << 13))     # set_count 1, side-set SCL (directions)
-chip.write(ENG_A, R_INCFG, SDA)
+chip.setup(ENG_A, "i2c_master", round(CHIP_HZ / (10 * KHZ * 1000)) - 1,         # 10 ticks a bit
+           out_base=SDA, out_count=1, set_base=SDA, set_count=1, side_base=SCL, in_base=SDA)   # side-set SCL (directions)
 chip.drain(ENG_A)
 chip.start(ENG_A)
 time.sleep_ms(5)
@@ -131,7 +135,7 @@ for code, name in ((0, "zero"), (2048, "half scale"), (4095, "full scale")):
     w = set_dac(dev, code)
     ok &= w
     print("%-11s code %4d:   %s   meter OUT: expect %.2f V (VDD %.2f V * %d / 4096), 3 s" % (name, code, "acked" if w else "NOT ACKED", VDD * code / 4096, VDD, code))
-    time.sleep(3)
+    time.sleep(HOLD_S)
 
 # ---- 3. sawtooth
 saw = [i * (4096 // STEPS) for i in range(STEPS)]

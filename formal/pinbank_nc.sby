@@ -1,0 +1,28 @@
+# The pin bank and register checks (pinbank_props.sv) with the power-on clear taken as done (run.sh ties `clearing` to 0
+# in the work copy, as for the cluster block), bounded: RUN and PDATA work from the first clock, so a fault in them
+# shows within a few clocks. The clear itself is proved in clear.sby. 64-word buffer.
+[tasks]
+bmc
+
+[options]
+bmc: mode bmc
+bmc: depth 12
+
+[engines]
+bmc: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v pinbank_props.sv --top pinbank_top -G CRC=0 -G TXDEPTH0=64
+cutpoint w:dut.e_out_val w:dut.e_out_dir w:dut.slot_rx
+prep -top pinbank_top
+
+[files]
+src/cluster.v
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+pinbank_props.sv

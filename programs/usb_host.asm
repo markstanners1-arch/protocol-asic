@@ -26,7 +26,7 @@ poll:
     wait   0, ser      [31]    ; gone, then 2 bit times before anything else (a SETUP's DATA0 follows)
     jmp    !x, top     [15]
     mov    y, isr              ; reply timeout
-    wait   1, pin 25, timeout  ; the reply's EOP (WAIT 25: frame ready); no reply: to drop
+    wait   1, rx, timeout      ; the reply's EOP (frame ready); no reply: to drop
     mov    osr, status
     out    null, 10
     out    x, 1                ; status [10]: a good DATA packet

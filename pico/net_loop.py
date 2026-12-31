@@ -6,24 +6,22 @@ the answer is caught again and checked field by field, as the PC would read it.
   2. Ping, Windows' default 32 bytes: echo reply, same identifier, sequence and data, both checksums right.
   3. Not answered: an ARP for another address.
 The FCS is computed by the host (SERCFG without CRC append), as on the Tiny Tapeout chip, which has no CRC unit.
-Two boards, told apart by the chip ID:
-- Colorlight i9, the Tiny Tapeout chip (ID 0x0024, `bash fpga/i9/build.sh chip load`): jumper P3 pin 14 (engine pin 1)
+Two boards, told apart by the chip ID (instruction set v1.0):
+- Colorlight i9, the Tiny Tapeout chip (ID 0x0034, `bash fpga/i9/build.sh chip load`): jumper P3 pin 14 (engine pin 1)
   -> P3 pin 6 (engine pin 19). The transmit ring holds 512 words in full duplex, so each frame is queued whole and
-  sent at 10 Mbit/s (SERDIV 1).
-- Mojo (ID 0x0022, build.sh ser clk40): jumper hole 34 -> hole 74. The transmit ring holds 16 words, so the host tops
+  sent at 10 Mbit/s (SERDIV 1 at 40 MHz, 0 at 20 MHz: the i9's CLK=20 build).
+- Mojo (ID 0x0032, build.sh ser clk40): jumper hole 34 -> hole 74. The transmit ring holds 16 words, so the host tops
   it up at a slow rate (SERDIV 999, 20 kbit/s); the receive ring's 48 words hold either frame whole.
 Prints PASS or FAIL.
 Run:  pwsh D:/ProtocolASIC/pico/run.ps1 -Script net_loop.py -Seconds 60 -Pre "CHIP_HZ=40_000_000"
-Model check (no hardware):  python model/pico_sim.py pico/net_loop.py TT=1     (the Mojo: leave out TT=1)
+Model check (no hardware):  python model/pico_sim.py pico/net_loop.py     (the Mojo: add BOARD=ser)
 """
 import time
-from chip_host import Chip, wrap_reg, ENG_A, ENG_B, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_STATUS
-from programs import PROGRAMS
+from chip_host import (Chip, ENG_A, ENG_B, R_STATUS, R_TX, R_SERCFG, R_SERDIV, R_SERSTAT, R_RXCFG, R_RXGAP, R_RXSTAT,
+                       R_RXDATA, SER_KEY)
 import netstack
 
-R_TX, R_SERCFG, R_SERDIV, R_SERSTAT = 0x26, 0x2B, 0x2C, 0x33
-R_RXCFG, R_RXGAP, R_RXSTAT, R_RXDATA = 0x34, 0x35, 0x36, 0x37
-TDP, RXPIN, KEY, FDX = 1, 19, 0xA000, 0x0100
+TDP, RXPIN, KEY, FDX = 1, 19, SER_KEY, 0x0100
 SERCFG = 0x020F                       # enable, Manchester, differential, end marker, hardware preamble; no CRC unit
 try:
     CHIP_HZ
@@ -48,25 +46,19 @@ def u16(b, i):
 
 chip = Chip(CHIP_HZ, 4_000_000 if CHIP_HZ >= 32e6 else 1_000_000)
 CHIP_ID = chip.chip_id()
-TT = CHIP_ID == 0x0024                # the Tiny Tapeout chip (on the i9): 512 + 512 words in full duplex
+TT = CHIP_ID == 0x0034                # the Tiny Tapeout chip (on the i9): 512 + 512 words in full duplex
 RING = 512 if TT else 16              # the 64-word Mojo build: 16 words to send, 48 to receive
 try:
     SERDIV
 except NameError:
-    SERDIV = 1 if TT else 999         # 10 Mbit/s with each frame queued whole; 20 kbit/s topping up 16 words
+    SERDIV = max(0, round(CHIP_HZ / 20e6) - 1) if TT else 999   # 10 Mbit/s with each frame queued whole (SERDIV 0
+                                      # at 20 MHz, 1 at 40; 35 MHz: 1, 8.75 Mbit/s); 20 kbit/s topping up 16 words
 FRAME_MS = max(20, 832 * 2 * (SERDIV + 1) * 1000 // CHIP_HZ + 5)   # the longest frame here, 104 bytes with preamble
 JUMPER = "P3 pin 14 -> P3 pin 6 (i9)" if TT else "hole 34 -> hole 74 (Mojo)"
 print("\n==== ARP and ping over the loopback, TD+ (engine pin 1) -> engine pin 19, %s, SERDIV %d ====" % (JUMPER, SERDIV))
 print("  chip ID 0x%04X" % CHIP_ID)
-pw, wb, wt = PROGRAMS["eth_tx"]
-chip.stop(ENG_A)
 chip.stop(ENG_B)
-chip.load_program(ENG_A, pw)
-chip.write(ENG_A, R_CLKDIV, 0)
-chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-chip.write(ENG_A, R_OUTCFG, TDP | (2 << 5) | (TDP << 10))
-chip.write(ENG_A, R_MISC, 2 | (1 << 11) | (1 << 12))           # set_count 2, out_right, in_right (LSB first both ways)
-chip.write(ENG_A, R_INCFG, 0)
+chip.setup(ENG_A, "eth_tx", out_base=TDP, out_count=2, set_base=TDP, set_count=2, out_right=True, in_right=True)
 chip.write(ENG_A, R_SERCFG, SERCFG)
 chip.write(ENG_A, R_SERDIV, SERDIV)
 chip.write(ENG_A, R_RXGAP, 3 * (SERDIV + 1))                   # 3/4 bit in half-clocks

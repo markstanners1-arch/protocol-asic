@@ -2,23 +2,20 @@
 does. Set MEM (page aligned) and N below. Used 4 Nov 2026 to undo FD FD FD FD left at 0x0020 by runs made with a dead
 logic analyser clamping the bus. Prints the page before and after; PASS when it reads all FF."""
 import time
-from chip_host import Chip, wrap_reg, ENG_A, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_TX, R_RX, R_FILTER
-from programs import PROGRAMS, LABELS
+from chip_host import Chip, ENG_A, R_TX, R_RX, R_FILTER
+from programs import LABELS
 
 MEM, N, DEV = 0x0020, 8, 0x50
-CHIP_HZ = 12_000_000
+try:
+    CHIP_HZ
+except NameError:
+    CHIP_HZ = 50_000_000                   # the Mojo v3 (instruction set v1.0); 40_000_000 the Colorlight i9
 SCL, SDA = 2, 3
 chip = Chip(CHIP_HZ)
 L = LABELS["i2c_master"]
-words, wb, wt = PROGRAMS["i2c_master"]
-chip.stop(ENG_A)
 chip.write(ENG_A, R_FILTER, 0)
-chip.load_program(ENG_A, words)
-chip.write(ENG_A, R_CLKDIV, round(CHIP_HZ / (10 * 100000)) - 1)
-chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-chip.write(ENG_A, R_OUTCFG, SDA | (1 << 5) | (SDA << 10))
-chip.write(ENG_A, R_MISC, 1 | (SCL << 3) | (1 << 8) | (1 << 10) | (1 << 13))
-chip.write(ENG_A, R_INCFG, SDA)
+chip.setup(ENG_A, "i2c_master", round(CHIP_HZ / (10 * 100000)) - 1,             # 10 ticks a bit: 100 kHz
+           out_base=SDA, out_count=1, set_base=SDA, set_count=1, side_base=SCL, in_base=SDA)   # side-set SCL (directions)
 chip.drain(ENG_A)
 chip.start(ENG_A)
 time.sleep_ms(5)

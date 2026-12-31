@@ -2,30 +2,21 @@
 engine pin 9 (J4-19 / H14); engine B runs programs/ir_nec.asm on the receiver (engine pin 1, J4-8). Six frames are sent, B's two words
 for each are read back and compared with what was sent. The emitter must face the receiver a few cm apart, phones away."""
 import time
-from chip_host import Chip, wrap_reg, ENG_A, ENG_B, R_CTRL, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_TX, R_RX, R_STATUS
-from programs import PROGRAMS
+from chip_host import Chip, ENG_A, ENG_B, R_TX, R_RX, R_STATUS
 
-CHIP_HZ = 12_000_000
+try:
+    CHIP_HZ
+except NameError:
+    CHIP_HZ = 50_000_000                   # the Mojo v3 (instruction set v1.0); 40_000_000 the Colorlight i9
 chip = Chip(CHIP_HZ)
 print("ID", "0x%04X" % chip.chip_id())
 
 
-def setup(eng, name, clkdiv, outcfg, misc, incfg):
-    words, wb, wt = PROGRAMS[name]
-    chip.stop(eng)
-    chip.load_program(eng, words)
-    chip.write(eng, R_CLKDIV, clkdiv)
-    chip.write(eng, R_WRAP, wrap_reg(0, wb, wt))
-    chip.write(eng, R_OUTCFG, outcfg)
-    chip.write(eng, R_MISC, misc)
-    chip.write(eng, R_INCFG, incfg)
-    chip.drain(eng)
-
-
 div_a = round(CHIP_HZ / (3 * 38400)) - 1                      # a third of a 38.4 kHz carrier cycle
 div_b = round(CHIP_HZ * 50e-6) - 1                            # the decoder's 50 us tick
-setup(ENG_A, "ir_tx", div_a, 9 << 10, 1 | (1 << 11), 0)       # set_base 9, set_count 1, out_right
-setup(ENG_B, "ir_nec", div_b, 0, 1 << 12, 1 | (1 << 5))       # in_right; in_base 1, jmp_pin 1
+chip.setup(ENG_A, "ir_tx", div_a, set_base=9, set_count=1, out_right=True)
+chip.setup(ENG_B, "ir_nec", div_b, in_right=True, in_base=1, jmp_pin=1)
+chip.drain(ENG_A); chip.drain(ENG_B)
 chip.start(ENG_B)
 chip.start(ENG_A)
 print("==== IR loopback from the Pico: emitter engine pin 9 (clkdiv %d, %.1f kHz) to receiver engine pin 1 ====" % (div_a, CHIP_HZ / (3 * (div_a + 1)) / 1000))

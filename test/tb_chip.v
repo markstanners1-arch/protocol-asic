@@ -42,13 +42,17 @@ module tb_chip;
     endfunction
     function [15:0] sweep_mask(input [5:0] a);
         case (a)
-            6'h22, 6'h23, 6'h25: sweep_mask = 16'h7FFF;
+            6'h02, 6'h03:        sweep_mask = 16'h00FF;   // START, FAULT (v1.0)
+            6'h0B:               sweep_mask = 16'h000F;   // TXSRC
+            6'h22:               sweep_mask = 16'hFFFF;   // WRAP: [7:0] bottom, [15:8] top
+            6'h23:               sweep_mask = 16'h7FFF;
             6'h24:               sweep_mask = 16'h3FFF;
+            6'h25:               sweep_mask = 16'h03FF;   // INCFG: fault_addr moved to 0x03
             6'h2B:               sweep_mask = 16'h1E7F;   // [8:7] read the mode in force (transmit here)
             default:             sweep_mask = 16'hFFFF;
         endcase
     endfunction
-    reg [15:0] init [0:298];
+    reg [31:0] init [0:810];
 
     // ---- a minimal I2C slave on uio[0] (SCL) / uio[1] (SDA): after a START it ACKs every byte, until STOP,
     //      and stretches the clock (holds SCL low 90 clocks) after the 4th bit and after each ACK, as a slow slave might
@@ -96,14 +100,21 @@ module tb_chip;
     task read_reg(input [2:0] e, input [5:0] a, output [15:0] w);
         begin spi_begin({1'b1, e, 6'd0, a}); spi_word(16'd0, w); spi_end; end
     endtask
+    task load_prog(input [2:0] e, input integer base, input integer n);   // v1.0: PADDR 0, then PDATA (a port that
+        integer i; reg [15:0] d;                                          // stays put), two words per instruction,
+        begin                                                             // high half first: one burst
+            spi_begin({1'b0, e, 6'd0, 6'h00});
+            spi_word(16'd0, d);
+            for (i = 0; i < n; i = i + 1) begin spi_word(init[base + i][31:16], d); spi_word(init[base + i][15:0], d); end
+            spi_end;
+        end
+    endtask
     task load_engine(input [2:0] e, input integer base);
         integer i; reg [15:0] d;
         begin
-            spi_begin({1'b0, e, 6'd0, 6'h00});                            // program: one burst of 32 words
-            for (i = 0; i < 32; i = i + 1) spi_word(init[base + i], d);
-            spi_end;
+            load_prog(e, base, 32);
             spi_begin({1'b0, e, 6'd0, 6'h21});                            // settings: one burst 0x21-0x25
-            for (i = 0; i < 5; i = i + 1) spi_word(init[64 + 5 * e + i], d);
+            for (i = 0; i < 5; i = i + 1) spi_word(init[64 + 5 * e + i][15:0], d);
             spi_end;
         end
     endtask
@@ -139,11 +150,39 @@ module tb_chip;
     reg [15:0] w, st;
     integer i;
     reg [7:0] msg [0:6];
+
+    // ---- the power-on clear, seen inside: on pz_go, count the program words of every engine that are not 0
+    reg pz_go = 0; integer pz_bad = 0;
+    genvar gk;
+    generate for (gk = 0; gk < NENG; gk = gk + 1) begin : pz
+        integer q;
+        always @(posedge pz_go)
+            for (q = 0; q < 64; q = q + 1)
+`ifdef USE_SRAM
+                if ({dut.clu[0].u.eng_slot[gk].e.imem.sram_hi.mem[q], dut.clu[0].u.eng_slot[gk].e.imem.sram_lo.mem[q]} !== 32'd0)
+`else
+                if (dut.clu[0].u.eng_slot[gk].e.imem.mem[q] !== 32'd0)
+`endif
+                    pz_bad = pz_bad + 1;
+    end endgenerate
     initial begin
         $readmemh("chip_init.hex", init);
         if (!$value$plusargs("late=%d", LATE)) LATE = 0;
         msg[0]="U"; msg[1]="H"; msg[2]="e"; msg[3]="l"; msg[4]="l"; msg[5]="o"; msg[6]="!";
         repeat (5) @(posedge clk); rst_n = 1; repeat (5) @(posedge clk);
+
+        // ---- power-on clear (18 Nov 2026): 64 clocks after reset every word of every engine's program store is 0
+        //      (`jmp 0`), not the flip-flops' X (or an SRAM's random contents); an engine started unloaded loops at
+        //      word 0 and drives nothing
+        repeat (64) @(posedge clk);
+        pz_go = 1; @(posedge clk); pz_go = 0; @(posedge clk);
+        check("power-on clear: program words not 0, all engines", pz_bad[15:0], 0);
+        write_reg(NENG - 1, 6'h02, 16'd9);                     // the last engine, never loaded: START 9, run
+        write_reg(NENG - 1, 6'h20, 1); repeat (50) @(posedge clk);
+        read_reg(NENG - 1, 6'h04, w); check("power-on clear: an unloaded engine loops at word 0 (jmp 0)", w, 0);
+        check("... and drives no pin", {8'd0, uio_oe}, 0);
+        read_reg(0, 6'h3D, w); check("... and leaves the flags alone", w, 0);
+        write_reg(NENG - 1, 6'h20, 0); write_reg(NENG - 1, 6'h02, 16'd0);
 
         load_engine(1, 32);  write_reg(1, 6'h20, 1);      // B: measure, run
         load_engine(0, 0);   write_reg(0, 6'h20, 1);      // A: UART, run
@@ -178,11 +217,9 @@ module tb_chip;
         write_reg(1, 6'h20, 0);
         begin : reload
             integer j; reg [15:0] d;
-            spi_begin({1'b0, 3'd1, 6'd0, 6'h00});
-            for (j = 0; j < 32; j = j + 1) spi_word(init[74 + j], d);
-            spi_end;
+            load_prog(3'd1, 74, 32);
         end
-        write_reg(1, 6'h22, 16'h7C00);           // start 0, wrap_bottom 0, wrap_top 31
+        write_reg(1, 6'h22, 16'h1F00);           // start 0, wrap_bottom 0, wrap_top 31
         write_reg(1, 6'h20, 1);
         repeat (200) @(posedge clk);
         read_reg(1, 6'h28, st); check("B RX level after pushing 3", st[6:4], 3);
@@ -197,11 +234,9 @@ module tb_chip;
         begin : conflict
             integer j, e; reg [15:0] d;
             for (e = 0; e < 2; e = e + 1) begin
-                spi_begin({1'b0, e[2:0], 6'd0, 6'h00});
-                for (j = 0; j < 32; j = j + 1) spi_word(init[106 + 32 * e + j], d);
-                spi_end;
+                load_prog(e[2:0], 106 + 32 * e, 32);
                 spi_begin({1'b0, e[2:0], 6'd0, 6'h21});                    // clkdiv 0, wrap 0..31, set_base 2, set_count 1
-                spi_word(16'd0, d); spi_word(16'h7C00, d); spi_word(16'd2 << 10, d); spi_word(16'd1, d); spi_word(16'd0, d);
+                spi_word(16'd0, d); spi_word(16'h1F00, d); spi_word(16'd2 << 10, d); spi_word(16'd1, d); spi_word(16'd0, d);
                 spi_end;
             end
         end
@@ -218,11 +253,9 @@ module tb_chip;
         write_reg(0, 6'h20, 0); write_reg(1, 6'h20, 0);
         begin : filt
             integer j; reg [15:0] d;
-            spi_begin({1'b0, 3'd1, 6'd0, 6'h00});
-            for (j = 0; j < 32; j = j + 1) spi_word(init[170 + j], d);
-            spi_end;
+            load_prog(3'd1, 170, 32);
             spi_begin({1'b0, 3'd1, 6'd0, 6'h21});                    // clkdiv 0, wrap 0..5, outcfg 0, misc 0, in_base 15
-            spi_word(16'd0, d); spi_word(16'd0 | (16'd0 << 5) | (16'd5 << 10), d); spi_word(16'd0, d); spi_word(16'd0, d); spi_word(16'd15, d);
+            spi_word(16'd0, d); spi_word(16'd5 << 8, d); spi_word(16'd0, d); spi_word(16'd0, d); spi_word(16'd15, d);
             spi_end;
         end
         ui_hi[0] = 1;
@@ -247,22 +280,18 @@ module tb_chip;
         write_reg(0, 6'h20, 0); write_reg(1, 6'h20, 0);
         begin : i2c
             integer j; reg [15:0] d;
-            spi_begin({1'b0, 3'd0, 6'd0, 6'h00});
-            for (j = 0; j < 32; j = j + 1) spi_word(init[202 + j], d);
-            spi_end;
+            load_prog(3'd0, 202, 32);
             spi_begin({1'b0, 3'd0, 6'd0, 6'h21});                    // A: clkdiv 1 (20 clocks/bit), wrap 0..18, out/in/set SDA (1),
-            spi_word(16'd1, d); spi_word(16'd18 << 10, d); spi_word(16'd1 | (16'd1 << 5) | (16'd1 << 10), d); spi_word(16'h2501, d); spi_word(16'd1, d);
+            spi_word(16'd1, d); spi_word(16'd18 << 8, d); spi_word(16'd1 | (16'd1 << 5) | (16'd1 << 10), d); spi_word(16'h2101, d); spi_word(16'd1, d);
             spi_end;                                           //    set_count 1, side_base 0, side_count 1, side_opt, side_dir, MSB first
-            spi_begin({1'b0, 3'd1, 6'd0, 6'h00});
-            for (j = 0; j < 32; j = j + 1) spi_word(init[234 + j], d);
-            spi_end;
+            load_prog(3'd1, 234, 32);
             spi_begin({1'b0, 3'd1, 6'd0, 6'h21});                    // B: clkdiv 0, wrap 0..31, out_right, in_base 0, jmp_pin SDA
-            spi_word(16'd0, d); spi_word(16'd31 << 10, d); spi_word(16'd0, d); spi_word(16'h0800, d); spi_word(16'd1 << 5, d);
+            spi_word(16'd0, d); spi_word(16'd31 << 8, d); spi_word(16'd0, d); spi_word(16'h0800, d); spi_word(16'd1 << 5, d);
             spi_end;
         end
         write_reg(0, 6'h29, 16'h0000);                          // filter back to its shortest (I2C edges are 20 clocks apart)
         write_reg(1, 6'h20, 1); write_reg(0, 6'h20, 1); repeat (50) @(posedge clk);
-        read_reg(0, 6'h24, w); check("A MISC read back with side_dir", w, 16'h2501);
+        read_reg(0, 6'h24, w); check("A MISC read back with side_dir", w, 16'h2101);
         check("I2C idle: SCL and SDA both released (open drain)", {14'd0, uio_oe[1:0]}, 0);
         spi_begin({1'b0, 3'd0, 6'd0, 6'h26});                        // 4 command words in one burst: START, 0xA0, 0x37, STOP
         spi_word(16'd12 << 11, w); spi_word((16'd3 << 11) | (16'hA0 << 3) | (16'd1 << 2), w);   // xfer: byte, ACK slot released
@@ -279,15 +308,17 @@ module tb_chip;
 
         // four engines: ID register, engine C on its own (with the IRQ), the priority chain A > C > D, numbers past the last
         write_reg(0, 6'h20, 0); write_reg(1, 6'h20, 0);
-        read_reg(0, 6'h2A, w); check("ID: spec version 2, number of engines", w, 16'h0020 | NENG);
-        read_reg(5, 6'h2A, w); check("ID reads the same through any engine number", w, 16'h0020 | NENG);
+        read_reg(0, 6'h2A, w); check("ID: spec version 3 (v1.0), number of engines", w, 16'h0030 | NENG);
+        read_reg(NENG - 1, 6'h3C, w); check("SIG: 0 after reset (any engine number)", w, 0);
+        write_reg(5, 6'h3C, 16'hA5C3);                            // the host's signature, through an engine number past the last
+        read_reg(0, 6'h3C, w); check("SIG holds the host's signature", w, 16'hA5C3);
+        read_reg(1, 6'h29, w); check("... and FILTER is untouched by it (still 0)", w, 0);
+        read_reg(5, 6'h2A, w); check("ID reads the same through any engine number", w, 16'h0030 | NENG);
         begin : more                                           // any engine count: the last engine (L = NENG-1) on its own
             integer j, e, L, M; reg [15:0] d;
             L = NENG - 1; M = NENG - 2;
-            spi_begin({1'b0, L[2:0], 6'd0, 6'h00});                // L: push 7, 8, 9
-            for (j = 0; j < 32; j = j + 1) spi_word(init[74 + j], d);
-            spi_end;
-            write_reg(L[2:0], 6'h22, 16'h7C00);
+            load_prog(L[2:0], 74, 32);                // L: push 7, 8, 9
+            write_reg(L[2:0], 6'h22, 16'h1F00);
             write_reg(L[2:0], 6'h20, 1); repeat (200) @(posedge clk);
             read_reg(L[2:0], 6'h28, st); check("last engine: RX level after pushing 3", st[6:4], 3);
             check("IRQ (last engine has data)", {15'd0, irq}, 1);
@@ -298,11 +329,9 @@ module tb_chip;
             write_reg(L[2:0], 6'h20, 0);
             if (NENG >= 3) begin                                   // priority chain on uio[2]: L low, M = L-1 high, then A low
                 for (e = 0; e < NENG; e = e + 1) if (e == 0 || e == M || e == L) begin
-                    spi_begin({1'b0, e[2:0], 6'd0, 6'h00});        // drive_low is init[106..], drive_high init[138..]
-                    for (j = 0; j < 32; j = j + 1) spi_word(init[(e == M ? 138 : 106) + j], d);
-                    spi_end;
+                    load_prog(e[2:0], (e == M ? 138 : 106), 32);        // drive_low is init[106..], drive_high init[138..]
                     spi_begin({1'b0, e[2:0], 6'd0, 6'h21});        // clkdiv 0, wrap 0..31, set_base 2, set_count 1
-                    spi_word(16'd0, d); spi_word(16'h7C00, d); spi_word(16'd2 << 10, d); spi_word(16'd1, d); spi_word(16'd0, d);
+                    spi_word(16'd0, d); spi_word(16'h1F00, d); spi_word(16'd2 << 10, d); spi_word(16'd1, d); spi_word(16'd0, d);
                     spi_end;
                 end
                 write_reg(L[2:0], 6'h20, 1); repeat (50) @(posedge clk);
@@ -333,20 +362,14 @@ module tb_chip;
             L = NENG - 1;
             for (j = 0; j < NENG; j = j + 1) write_reg(j[2:0], 6'h20, 0);
             ui_hi = 0;
-            spi_begin({1'b0, 3'd0, 6'd0, 6'h00});                  // A: measure_pulse, in_base 16 (ui_in[4], held low)
-            for (j = 0; j < 32; j = j + 1) spi_word(init[170 + j], d);
-            spi_end;
+            load_prog(3'd0, 170, 32);                  // A: measure_pulse, in_base 16 (ui_in[4], held low)
             spi_begin({1'b0, 3'd0, 6'd0, 6'h21});
-            spi_word(16'd0, d); spi_word(16'd5 << 10, d); spi_word(16'd0, d); spi_word(16'd0, d); spi_word(16'd16, d);
+            spi_word(16'd0, d); spi_word(16'd5 << 8, d); spi_word(16'd0, d); spi_word(16'd0, d); spi_word(16'd16, d);
             spi_end;
-            spi_begin({1'b0, 3'd1, 6'd0, 6'h00});                  // B: push 7, 8, 9
-            for (j = 0; j < 32; j = j + 1) spi_word(init[74 + j], d);
-            spi_end;
-            write_reg(1, 6'h22, 16'h7C00);
+            load_prog(3'd1, 74, 32);                  // B: push 7, 8, 9
+            write_reg(1, 6'h22, 16'h1F00);
             if (NENG >= 3) begin                                   // last engine: UART transmitter on engine pin 0, 40 clocks/bit
-                spi_begin({1'b0, L[2:0], 6'd0, 6'h00});
-                for (j = 0; j < 32; j = j + 1) spi_word(init[j], d);
-                spi_end;
+                load_prog(L[2:0], 0, 32);
                 spi_begin({1'b0, L[2:0], 6'd0, 6'h21});
                 for (j = 0; j < 5; j = j + 1) spi_word(init[64 + j], d);
                 spi_end;
@@ -368,10 +391,8 @@ module tb_chip;
             read_reg(0, 6'h28, st); check("A still hung (pc 0)", st[13:8], 6'b000001);
             // recover A alone: stop, reload with push_789, start; B and the last engine untouched
             write_reg(0, 6'h20, 0);
-            spi_begin({1'b0, 3'd0, 6'd0, 6'h00});
-            for (j = 0; j < 32; j = j + 1) spi_word(init[74 + j], d);
-            spi_end;
-            write_reg(0, 6'h22, 16'h7C00);
+            load_prog(3'd0, 74, 32);
+            write_reg(0, 6'h22, 16'h1F00);
             write_reg(0, 6'h20, 1); repeat (200) @(posedge clk);
             read_reg(0, 6'h27, w); check("A recovered: pushes 7", w, 7);
             read_reg(1, 6'h28, st); check("B still running, its last word still waiting", st[8], 1'b1);
@@ -394,7 +415,7 @@ module tb_chip;
             check("cluster 63 reads 0 (ID)", w, 0);
             spi_begin({1'b0, 3'd0, 6'd2, 6'h29}); spi_word(16'h00FF, d); spi_end;      // write FILTER via cluster 2
             read_reg(0, 6'h29, w); check("cluster 2 write ignored: FILTER unchanged", w, 0);
-            read_reg(0, 6'h2A, w); check("cluster 0 still answers (ID)", w, 16'h0020 | NENG);
+            read_reg(0, 6'h2A, w); check("cluster 0 still answers (ID)", w, 16'h0030 | NENG);
             write_reg(0, 6'h21, 0);
         end
 
@@ -419,11 +440,9 @@ module tb_chip;
             for (j = 0; j < 34; j = j + 1) begin want[2 * j] = fw[j][7:0]; want[2 * j + 1] = fw[j][15:8]; end
             want[68] = 8'hac; want[69] = 8'hf7; want[70] = 8'h25; want[71] = 8'hd4;
             for (j = 0; j < NENG; j = j + 1) write_reg(j[2:0], 6'h20, 0);
-            spi_begin({1'b0, 3'd0, 6'd0, 6'h00});
-            for (j = 0; j < 32; j = j + 1) spi_word(init[266 + j], d);
-            spi_end;
+            load_prog(3'd0, 266, 32);
             spi_begin({1'b0, 3'd0, 6'd0, 6'h21});                      // clkdiv 0, wrap, out_base 8 count 2 set_base 8, set_count 2 + out_right, incfg 0
-            spi_word(16'd0, d); spi_word(init[298], d); spi_word(16'd8 | (16'd2 << 5) | (16'd8 << 10), d); spi_word(16'd2 | (16'd1 << 11), d); spi_word(16'd0, d);
+            spi_word(16'd0, d); spi_word(init[298][15:0], d); spi_word(16'd8 | (16'd2 << 5) | (16'd8 << 10), d); spi_word(16'd2 | (16'd1 << 11), d); spi_word(16'd0, d);
             spi_end;
             spi_begin({1'b0, 3'd0, 6'd0, 6'h2B});                      // SERCFG, SERDIV, CRCPOLY lo/hi, CRCINIT lo/hi in one burst
             spi_word(sc, d); spi_word(16'd0, d); spi_word(16'h8320, d); spi_word(16'hEDB8, d); spi_word(16'hFFFF, d); spi_word(16'hFFFF, d);
@@ -608,15 +627,195 @@ module tb_chip;
             write_reg(0, 6'h20, 0);
         end
 
+        // ---- v1.0 (11 Nov 2026), end to end through the port: a 64-word program reaching the high half, read back
+        //      through the debug window; the flags with the group start and the IRQ mask; the FIFO patch and ERR; capture
+        begin : v1_hi
+            for (i = 0; i < NENG; i = i + 1) write_reg(i[2:0], 6'h20, 0);
+            load_prog(0, 299, 64);
+            spi_begin({1'b0, 3'd0, 6'd0, 6'h21});                      // clkdiv 0, wrap 0..63, the rest 0
+            spi_word(16'd0, w); spi_word(16'h3F00, w); spi_word(16'd0, w); spi_word(16'd0, w); spi_word(16'd0, w);
+            spi_end;
+            write_reg(0, 6'h02, 16'd0);                                 // START 0
+            read_reg(0, 6'h00, w); check("PADDR after 64 instructions (back to 0)", w, 0);
+            write_reg(0, 6'h20, 1); repeat (100) @(posedge clk);
+            read_reg(0, 6'h27, w); check("64-word program: x = 1000, then + 234 at word 50", w, 1234);
+            read_reg(0, 6'h04, w); check("debug window: PC parked at word 53", w, 53);
+            read_reg(0, 6'h05, w); check("debug window: X", w, 1234);
+            read_reg(0, 6'h09, w); check("debug window: COUNTS (osr_count 16, isr_count 0)", w, 16'h1000);
+            read_reg(0, 6'h28, st); check("STATUS [13:9]: pc's low 5 bits (53 = 21 + 32)", {11'd0, st[13:9]}, 21);
+            write_reg(0, 6'h20, 0);
+        end
+        begin : v1_flags
+            load_prog(0, 363, 64); load_prog(1, 363, 64);
+            for (i = 0; i < 2; i = i + 1) begin
+                spi_begin({1'b0, i[2:0], 6'd0, 6'h21});
+                spi_word(16'd0, w); spi_word(16'h3F00, w); spi_word(16'd0, w); spi_word(16'd0, w); spi_word(16'd0, w);
+                spi_end;
+            end
+            write_reg(0, 6'h3E, 16'h0020);                              // IRQEN: flag 5 only (no RX FIFO IRQs)
+            write_reg(7, 6'h3F, 16'h0003);                              // RUN: A and B in one write, through any engine number
+            read_reg(0, 6'h3F, w); check("RUN: A and B running", w, 3);
+            repeat (50) @(posedge clk);
+            read_reg(1, 6'h04, w); check("B waits on flag 0 (pc 0)", w, 0);
+            read_reg(0, 6'h3D, w); check("FLAGS: none set", w, 0);
+            check("IRQ low (flag 5 enabled, not set)", {15'd0, irq}, 0);
+            write_reg(0, 6'h3D, 16'h0001);                              // the host sets flag 0: both engines go on
+            repeat (50) @(posedge clk);
+            read_reg(0, 6'h3D, w); check("FLAGS: 0 (the host) and 5 (both engines)", w, 16'h0021);
+            check("IRQ high: flag 5", {15'd0, irq}, 1);
+            read_reg(0, 6'h27, w); check("A went on: pushed 21", w, 21);
+            read_reg(1, 6'h27, w); check("B went on: pushed 21", w, 21);
+            write_reg(1, 6'h3D, 16'h2100);                              // the host clears flags 0 and 5
+            read_reg(0, 6'h3D, w); check("FLAGS cleared by the host", w, 0);
+            check("IRQ low again", {15'd0, irq}, 0);
+            write_reg(0, 6'h3E, 16'hFF00);                              // IRQEN back to its reset value
+            write_reg(0, 6'h3F, 16'h0000);
+            read_reg(0, 6'h3F, w); check("RUN: all stopped in one write", w, 0);
+        end
+        begin : v1_patch
+            load_prog(1, 427, 64); load_prog(0, 491, 64);
+            for (i = 0; i < 2; i = i + 1) begin
+                spi_begin({1'b0, i[2:0], 6'd0, 6'h21});
+                spi_word(16'd0, w); spi_word(16'h3F00, w); spi_word(16'd0, w); spi_word(16'd0, w); spi_word(16'd0, w);
+                spi_end;
+            end
+            write_reg(0, 6'h0B, 16'h0009);                              // TXSRC: A's TX FIFO fed from B's RX FIFO
+            read_reg(0, 6'h0B, w); check("TXSRC read back", w, 16'h0009);
+            write_reg(0, 6'h3F, 16'h0003);
+            repeat (300) @(posedge clk);
+            write_reg(0, 6'h26, 16'hBEEF);                              // a host write to the patched engine: dropped
+            read_reg(1, 6'h27, w); check("a host read of the patch source takes nothing (reads 0)", w, 0);
+            for (i = 1; i <= 5; i = i + 1) begin
+                read_reg(0, 6'h27, w); check("patch: B's words reach A's host in order", w, i);
+            end
+            read_reg(0, 6'h0A, w); check("A ERR bit 1: the host write dropped", w, 2);
+            read_reg(1, 6'h0A, w); check("B ERR bit 2: the host read that took nothing", w, 4);
+            write_reg(0, 6'h0A, 16'h0002);
+            read_reg(0, 6'h0A, w); check("A ERR cleared by the host", w, 0);
+            write_reg(0, 6'h3F, 16'h0000); write_reg(0, 6'h0B, 16'h0000);
+            // into a full FIFO: B (4-word TX FIFO, never pulls) fed from A, which pushes 1 to 5
+            load_prog(0, 427, 64); load_prog(1, 747, 64);
+            write_reg(1, 6'h0B, 16'h0008);                              // TXSRC: B's TX FIFO fed from A's RX FIFO
+            write_reg(0, 6'h3F, 16'h0003);
+            repeat (300) @(posedge clk);
+            read_reg(1, 6'h28, st); check("patch into a full FIFO: B's TX level stops at 4", {13'd0, st[2:0]}, 4);
+            read_reg(0, 6'h28, st); check("... the fifth word waits in A's RX FIFO", {13'd0, st[6:4]}, 1);
+            write_reg(0, 6'h3F, 16'h0000); write_reg(1, 6'h0B, 16'h0000);
+        end
+        begin : v1_lockstep                                            // started in one write, a set and a clear land
+            load_prog(0, 619, 64); load_prog(1, 683, 64);              // in the same clock every time: the set wins
+            write_reg(0, 6'h3D, 16'hFF00);
+            write_reg(0, 6'h3F, 16'h0003); repeat (40) @(posedge clk);
+            write_reg(0, 6'h3F, 16'h0000);
+            read_reg(0, 6'h3D, w); check("flags: a set and a clear in the same clock, the set wins", w, 16'h0004);
+            write_reg(0, 6'h3D, 16'hFF00);
+            load_prog(1, 619, 64); load_prog(0, 683, 64);              // the other way round: A clears, B sets
+            write_reg(0, 6'h3F, 16'h0003); repeat (40) @(posedge clk);
+            write_reg(0, 6'h3F, 16'h0000);
+            read_reg(0, 6'h3D, w); check("... whichever engine sets it", w, 16'h0004);
+            write_reg(0, 6'h3D, 16'hFF00);
+        end
+        if (SER0 && TXDEPTH0 >= 64) begin : v1_capture
+            integer j; reg bad;
+            load_prog(0, 555, 64);
+            spi_begin({1'b0, 3'd0, 6'd0, 6'h21});
+            spi_word(16'd0, w); spi_word(16'h3F00, w); spi_word(16'd0, w); spi_word(16'd0, w); spi_word(16'd0, w);
+            spi_end;
+            write_reg(0, 6'h20, 1);                                     // the program waits on flag 6
+            write_reg(0, 6'h2B, 16'hA180);                              // keyed: capture mode ([8:7] = 11)
+            read_reg(0, 6'h2B, w); check("SERCFG [8:7]: capture in force", {14'd0, w[8:7]}, 3);
+            write_reg(0, 6'h3D, 16'h0040);                              // go
+            repeat (TXDEPTH0 * 4 + 200) @(posedge clk);
+            read_reg(0, 6'h36, w); check("capture: buffer full (frame ready)", {15'd0, w[0]}, 1);
+            read_reg(0, 6'h39, w); check("capture: RXWORDS = the buffer size", w, TXDEPTH0);
+            read_reg(0, 6'h0A, w); check("capture: nothing dropped (push block)", w, 0);
+            check("IRQ high: capture full", {15'd0, irq}, 1);
+            bad = 0;
+            for (j = 0; j < 20; j = j + 1) begin
+                read_reg(0, 6'h37, w);
+                if (w !== j) begin if (!bad) $display("FAIL: captured word %0d = %0d", j, w); errors = errors + 1; bad = 1; end
+            end
+            if (!bad) $display("ok:   capture: the first 20 words read back in order through 0x37");
+            write_reg(0, 6'h26, 16'h1234);
+            read_reg(0, 6'h0A, w); check("capture: a host write to 0x26 dropped (ERR bit 1)", w, 2);
+            write_reg(0, 6'h20, 0);
+        end
+
+        // ---- formal findings 1-3 fixed (18 Nov 2026): LISTEN; a stopped engine acts on nothing outside itself;
+        //      a stopped engine takes no word (host or patch) and says so in ERR, which it keeps until cleared
+        begin : v1_fixes
+            for (i = 0; i < NENG; i = i + 1) write_reg(i[2:0], 6'h20, 0);
+            write_reg(0, 6'h3D, 16'hFF00);
+            // a stopped engine whose START word is `flag set 3`, then one whose START word is `flag clear 3`
+            spi_begin({1'b0, 3'd1, 6'd0, 6'h00}); spi_word(16'd0, w); spi_word(16'hC000, w); spi_word(16'h0003, w); spi_word(16'h0000, w); spi_word(16'h0001, w); spi_end;   // then jmp 1
+            write_reg(1, 6'h02, 16'd0); repeat (100) @(posedge clk);
+            read_reg(0, 6'h3D, w); check("stopped engine, START word `flag set 3`: flags untouched", w, 0);
+            write_reg(0, 6'h3D, 16'h0008);                              // the host sets flag 3
+            spi_begin({1'b0, 3'd1, 6'd0, 6'h00}); spi_word(16'd0, w); spi_word(16'hC000, w); spi_word(16'h4003, w); spi_word(16'h0000, w); spi_word(16'h0001, w); spi_end;
+            repeat (100) @(posedge clk);
+            read_reg(0, 6'h3D, w); check("stopped engine, START word `flag clear 3`: flag 3 stays set", w, 16'h0008);
+            write_reg(1, 6'h20, 1); repeat (50) @(posedge clk);
+            read_reg(0, 6'h3D, w); check("... started, it clears flag 3", w, 0);
+            write_reg(1, 6'h20, 0);
+            // LISTEN: A's program sets pin 0's direction and level; MISC[10] holds every direction off
+            spi_begin({1'b0, 3'd0, 6'd0, 6'h00}); spi_word(16'd0, w);
+            spi_word(16'h6000, w); spi_word(16'h8001, w);               // set pindirs, 1
+            spi_word(16'h6000, w); spi_word(16'h0001, w);               // set pins, 1
+            spi_word(16'h0000, w); spi_word(16'h0002, w);               // jmp 2
+            spi_end;
+            spi_begin({1'b0, 3'd0, 6'd0, 6'h21});                      // clkdiv 0, wrap 0..63, set_base 0, set_count 1, LISTEN
+            spi_word(16'd0, w); spi_word(16'h3F00, w); spi_word(16'd0, w); spi_word(16'h0401, w); spi_word(16'd0, w);
+            spi_end;
+            write_reg(0, 6'h02, 16'd0); write_reg(0, 6'h20, 1); repeat (50) @(posedge clk);
+            read_reg(0, 6'h04, w); check("LISTEN: A's program has run (parked at word 2)", w, 2);
+            read_reg(0, 6'h24, w); check("LISTEN: MISC read back", w, 16'h0401);
+            check("LISTEN on: pin 0 not driven", {15'd0, uio_oe[0]}, 0);
+            write_reg(0, 6'h24, 16'h0001); repeat (4) @(posedge clk);
+            check("LISTEN off: pin 0 driven (the program's direction was kept)", {15'd0, uio_oe[0]}, 1);
+            write_reg(0, 6'h24, 16'h0401); repeat (4) @(posedge clk);
+            check("LISTEN on again: let go at once", {15'd0, uio_oe[0]}, 0);
+            write_reg(0, 6'h20, 0); write_reg(0, 6'h24, 16'h0000);
+            // a stopped engine's FIFOs: a host write is dropped (ERR bit 1), a read finds nothing (ERR bit 2), and ERR
+            // is kept through a start and a stop
+            write_reg(1, 6'h0A, 16'h0007);
+            write_reg(1, 6'h26, 16'h1234);
+            read_reg(1, 6'h0A, w); check("stopped engine: host TX write dropped (ERR bit 1)", w, 2);
+            read_reg(1, 6'h27, w); check("stopped engine: host RX read reads 0", w, 0);
+            read_reg(1, 6'h0A, w); check("... and sets ERR bit 2", w, 6);
+            write_reg(1, 6'h20, 1); repeat (20) @(posedge clk); write_reg(1, 6'h20, 0);
+            read_reg(1, 6'h0A, w); check("ERR kept through a start and a stop", w, 6);
+            write_reg(1, 6'h0A, 16'h0006);
+            read_reg(1, 6'h0A, w); check("ERR cleared by the host", w, 0);
+            // the patch into a stopped engine: the words wait in the source, the destination's ERR bit 1 says so
+            load_prog(0, 427, 64); load_prog(1, 747, 64);              // A pushes 1 to 5; B never pulls
+            for (i = 0; i < 2; i = i + 1) begin
+                spi_begin({1'b0, i[2:0], 6'd0, 6'h21});
+                spi_word(16'd0, w); spi_word(16'h3F00, w); spi_word(16'd0, w); spi_word(16'd0, w); spi_word(16'd0, w);
+                spi_end;
+            end
+            write_reg(1, 6'h0B, 16'h0008);                              // TXSRC: B's TX FIFO fed from A's RX FIFO
+            write_reg(0, 6'h3F, 16'h0001);                              // A runs, B stays stopped
+            repeat (300) @(posedge clk);
+            read_reg(0, 6'h28, st); check("patch into a stopped engine: A's RX FIFO holds the words", {13'd0, st[6:4]}, 4);
+            read_reg(1, 6'h28, st); check("... B took none", {13'd0, st[2:0]}, 0);
+            read_reg(1, 6'h0A, w); check("... B's ERR bit 1", w, 2);
+            write_reg(0, 6'h3F, 16'h0003); repeat (300) @(posedge clk);   // B starts: the words move
+            read_reg(1, 6'h28, st); check("B started: the waiting words move (TX level 4)", {13'd0, st[2:0]}, 4);
+            read_reg(0, 6'h28, st); check("... the fifth waits in A's RX FIFO", {13'd0, st[6:4]}, 1);
+            read_reg(1, 6'h0A, w); check("... B's ERR bit 1 kept until cleared", w, 2);
+            write_reg(1, 6'h0A, 16'h0007);
+            write_reg(0, 6'h3F, 16'h0000); write_reg(1, 6'h0B, 16'h0000);
+        end
+
         // Register sweep: a different value in every setting register of every engine (and one slot past the
         // last), then every one read back, so a register crossed between engines or addresses shows up.
         for (se = 0; se <= NENG && se < 8; se = se + 1) write_reg(se, 6'h20, 0);
         for (se = 0; se <= NENG && se < 8; se = se + 1)
-            for (sa = 6'h21; sa <= 6'h30; sa = sa + 1)
-                if (sa <= 6'h25 || sa >= 6'h2B) write_reg(se, sa, sweep_val(se, sa));
+            for (sa = 6'h02; sa <= 6'h30; sa = sa + 1)
+                if (sa == 6'h02 || sa == 6'h03 || (sa >= 6'h21 && sa <= 6'h25) || sa >= 6'h2B) write_reg(se, sa, sweep_val(se, sa));
         for (se = 0; se <= NENG && se < 8; se = se + 1)
-            for (sa = 6'h21; sa <= 6'h30; sa = sa + 1)
-                if (sa <= 6'h25 || sa >= 6'h2B) begin
+            for (sa = 6'h02; sa <= 6'h30; sa = sa + 1)
+                if (sa == 6'h02 || sa == 6'h03 || (sa >= 6'h21 && sa <= 6'h25) || sa >= 6'h2B) begin
                     read_reg(se, sa, w);
                     if (se >= NENG)                                   sw_want = 0;    // no engine in this slot
                     else if ((sa == 6'h2B || sa == 6'h2C) && (se != 0 || !SER0)) sw_want = 0;   // engine 0 only

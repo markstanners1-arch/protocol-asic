@@ -1,0 +1,26 @@
+[tasks]
+bmc
+prove
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 60
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 150
+
+[engines]
+bmc: smtbmc bitwuzla
+prove: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang serialiser.v serialiser_props.sv --top serialiser_top
+prep -top serialiser_top
+
+[files]
+src/serialiser.v
+serialiser_props.sv

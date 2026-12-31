@@ -46,12 +46,19 @@ void end_()            { delayMicroseconds(2); digitalWrite(PIN_CS, HIGH); SPI.e
 void writeReg(int eng, int reg, uint16_t v) { begin_(cmd(false, eng, reg)); SPI.transfer16(v); end_(); }
 uint16_t readReg(int eng, int reg)          { begin_(cmd(true, eng, reg)); uint16_t v = SPI.transfer16(0); end_(); return v; }
 
-void loadProgram(int eng, const uint16_t *words, int n) {
-  begin_(cmd(false, eng, 0x00));                       // one burst: 32 words, unused ones zero
-  for (int i = 0; i < 32; i++) SPI.transfer16(i < n ? words[i] : 0);
+void loadProgram(int eng, const uint32_t *words, int n) {
+  // v1.0: one transaction, PADDR (0x00) = 0, then PDATA (0x01, a port): the high half and the low half of each of the
+  // 64 instructions; unused ones zero. The engine must be stopped.
+  begin_(cmd(false, eng, 0x00));
+  SPI.transfer16(0);
+  for (int i = 0; i < 64; i++) {
+    uint32_t w = i < n ? words[i] : 0;
+    SPI.transfer16(w >> 16); SPI.transfer16(w & 0xFFFF);
+  }
   end_();
 }
-uint16_t wrapReg(int start, int wb, int wt) { return start | (wb << 5) | (wt << 10); }
+// v1.0 WRAP: [7:0] bottom, [15:8] top. START has its own register (0x02); every call here starts at 0.
+uint16_t wrapReg(int start, int wb, int wt) { return (wb & 0xFF) | ((wt & 0xFF) << 8); }
 
 int errors = 0;
 void check(const char *what, long got, long want) {
@@ -83,7 +90,7 @@ void runAt(uint32_t baud) {
   writeReg(ENG_A, R_CLKDIV, clkdiv);
   writeReg(ENG_A, R_WRAP, wrapReg(0, PROG_UART_TX_WRAP_BOTTOM, PROG_UART_TX_WRAP_TOP));
   writeReg(ENG_A, R_OUTCFG, 0 | (1 << 5) | (0 << 10));            // out_base 0, out_count 1, set_base 0
-  writeReg(ENG_A, R_MISC, 1 | (0 << 3) | (1 << 8) | (1 << 10) | (1 << 11));   // set_count 1, side_base 0, side_count 1, side_opt, out_right
+  writeReg(ENG_A, R_MISC, 1 | (0 << 3) | (1 << 8) | (1 << 11));   // set_count 1, side_base 0, side_count 1, side_opt, out_right
   writeReg(ENG_A, R_INCFG, 0);
   check("A clock divider read back", readReg(ENG_A, R_CLKDIV), clkdiv);
   writeReg(ENG_A, R_CTRL, 1);
@@ -249,14 +256,14 @@ void i2cTest(bool external = false) {
   writeReg(ENG_A, R_CLKDIV, clkdiv);
   writeReg(ENG_A, R_WRAP, wrapReg(0, PROG_I2C_MASTER_WRAP_BOTTOM, PROG_I2C_MASTER_WRAP_TOP));
   writeReg(ENG_A, R_OUTCFG, I2C_SDA_ENG | (1 << 5) | (I2C_SDA_ENG << 10));          // out/set = SDA
-  writeReg(ENG_A, R_MISC, 1 | (I2C_SCL_ENG << 3) | (1 << 8) | (1 << 10) | (1 << 13)); // set_count 1, side = SCL, 1 bit, opt, side_dir
+  writeReg(ENG_A, R_MISC, 1 | (I2C_SCL_ENG << 3) | (1 << 8) | (1 << 13)); // set_count 1, side = SCL, 1 bit, opt, side_dir
   writeReg(ENG_A, R_INCFG, I2C_SDA_ENG);                                              // in = SDA (SCL = the pin below)
   loadProgram(ENG_B, PROG_I2C_SNIFF, PROG_I2C_SNIFF_LEN);
   writeReg(ENG_B, R_CLKDIV, 0);
   writeReg(ENG_B, R_WRAP, wrapReg(0, PROG_I2C_SNIFF_WRAP_BOTTOM, PROG_I2C_SNIFF_WRAP_TOP));
   writeReg(ENG_B, R_OUTCFG, 0); writeReg(ENG_B, R_MISC, 1 << 11);                      // out_right
   writeReg(ENG_B, R_INCFG, I2C_SCL_ENG | (I2C_SDA_ENG << 5));                          // in_base = SCL, jmp_pin = SDA
-  check("A MISC read back", readReg(ENG_A, R_MISC), 1 | (I2C_SCL_ENG << 3) | (1 << 8) | (1 << 10) | (1 << 13));
+  check("A MISC read back", readReg(ENG_A, R_MISC), 1 | (I2C_SCL_ENG << 3) | (1 << 8) | (1 << 13));
   writeReg(ENG_B, R_CTRL, 1); writeReg(ENG_A, R_CTRL, 1); delay(5);
   Serial.printf("  SCL %.1f kHz nominal (clkdiv %d)\n", CHIP_HZ / (10.0 * (clkdiv + 1)) / 1000, clkdiv);
 
@@ -336,13 +343,13 @@ void spiTest() {
   writeReg(ENG_A, R_CLKDIV, clkdiv);
   writeReg(ENG_A, R_WRAP, wrapReg(0, PROG_SPI_MASTER_WRAP_BOTTOM, PROG_SPI_MASTER_WRAP_TOP));
   writeReg(ENG_A, R_OUTCFG, SPI_MOSI_ENG | (1 << 5) | (SPI_SCK_ENG << 10));          // out = MOSI, set_base = SCK (4 pins)
-  writeReg(ENG_A, R_MISC, 4 | (SPI_SCK_ENG << 3) | (1 << 8) | (1 << 10));           // set_count 4, side = SCK, 1 bit, opt
+  writeReg(ENG_A, R_MISC, 4 | (SPI_SCK_ENG << 3) | (1 << 8));           // set_count 4, side = SCK, 1 bit, opt
   writeReg(ENG_A, R_INCFG, SPI_MISO_ENG);
   loadProgram(ENG_B, PROG_MEASURE_PULSE, PROG_MEASURE_PULSE_LEN);                   // B times low pulses on SCK
   writeReg(ENG_B, R_CLKDIV, 0);
   writeReg(ENG_B, R_WRAP, wrapReg(0, PROG_MEASURE_PULSE_WRAP_BOTTOM, PROG_MEASURE_PULSE_WRAP_TOP));
   writeReg(ENG_B, R_OUTCFG, 0); writeReg(ENG_B, R_MISC, 0); writeReg(ENG_B, R_INCFG, SPI_SCK_ENG);
-  check("A MISC read back", readReg(ENG_A, R_MISC), 4 | (SPI_SCK_ENG << 3) | (1 << 8) | (1 << 10));
+  check("A MISC read back", readReg(ENG_A, R_MISC), 4 | (SPI_SCK_ENG << 3) | (1 << 8));
   writeReg(ENG_B, R_CTRL, 1); writeReg(ENG_A, R_CTRL, 1); delay(5);
   while ((readReg(ENG_B, R_STATUS) >> 4) & 7) readReg(ENG_B, R_RX);              // B saw SCK go from floating to driven low
   Serial.printf("  SCK %.0f kHz nominal (clkdiv %d)\n", CHIP_HZ / (6.0 * (clkdiv + 1)) / 1000, clkdiv);
@@ -372,7 +379,7 @@ void runAll() {
   errors = 0;
   uint16_t id = readReg(ENG_A, R_ID);
   Serial.printf("\n==== Whole chip: %d engines + SPI host port (ID 0x%04X) ====\n", id & 15, id);
-  check("ID: host port spec version 2", (id >> 4) & 15, 2);
+  check("ID: host port spec version 3 (v1.0)", (id >> 4) & 15, 3);
   check("ID: at least two engines", (id & 15) >= 2, 1);
   runAt(115200);
   runAt(57600);
@@ -518,7 +525,7 @@ void ledWalk() {
   writeReg(ENG_A, R_CLKDIV, clkdiv);
   writeReg(ENG_A, R_WRAP, wrapReg(0, PROG_SPI_MASTER_WRAP_BOTTOM, PROG_SPI_MASTER_WRAP_TOP));
   writeReg(ENG_A, R_OUTCFG, SPI_MOSI_ENG | (1 << 5) | (SPI_SCK_ENG << 10));
-  writeReg(ENG_A, R_MISC, 4 | (SPI_SCK_ENG << 3) | (1 << 8) | (1 << 10));
+  writeReg(ENG_A, R_MISC, 4 | (SPI_SCK_ENG << 3) | (1 << 8));
   writeReg(ENG_A, R_INCFG, SPI_MISO_ENG);
   writeReg(ENG_A, R_CTRL, 1); delay(5);
   Serial.println();
@@ -564,7 +571,7 @@ void i2cScan() {
   writeReg(ENG_A, R_CLKDIV, clkdiv);
   writeReg(ENG_A, R_WRAP, wrapReg(0, PROG_I2C_MASTER_WRAP_BOTTOM, PROG_I2C_MASTER_WRAP_TOP));
   writeReg(ENG_A, R_OUTCFG, I2C_SDA_ENG | (1 << 5) | (I2C_SDA_ENG << 10));
-  writeReg(ENG_A, R_MISC, 1 | (I2C_SCL_ENG << 3) | (1 << 8) | (1 << 10) | (1 << 13));
+  writeReg(ENG_A, R_MISC, 1 | (I2C_SCL_ENG << 3) | (1 << 8) | (1 << 13));
   writeReg(ENG_A, R_INCFG, I2C_SDA_ENG);
   writeReg(ENG_A, R_CTRL, 1); delay(5);
   Serial.println();
@@ -604,7 +611,7 @@ void isolationTest() {
     loadProgram(ENG_C, PROG_UART_TX, PROG_UART_TX_LEN);
     writeReg(ENG_C, R_CLKDIV, (int)(CHIP_HZ / (8.0 * 115200) + 0.5) - 1);
     writeReg(ENG_C, R_WRAP, wrapReg(0, PROG_UART_TX_WRAP_BOTTOM, PROG_UART_TX_WRAP_TOP));
-    writeReg(ENG_C, R_OUTCFG, 0 | (1 << 5) | 0); writeReg(ENG_C, R_MISC, 1 | (0 << 3) | (1 << 8) | (1 << 10) | (1 << 11)); writeReg(ENG_C, R_INCFG, 0);
+    writeReg(ENG_C, R_OUTCFG, 0 | (1 << 5) | 0); writeReg(ENG_C, R_MISC, 1 | (0 << 3) | (1 << 8) | (1 << 11)); writeReg(ENG_C, R_INCFG, 0);
     Serial2.begin(115200, SERIAL_8N1, PIN_RX2, -1);
   }
   writeReg(ENG_A, R_CTRL, 1); delay(2);
@@ -646,7 +653,7 @@ void i2cScopeLoop(bool forever = false) {
   writeReg(ENG_A, R_CLKDIV, clkdiv);
   writeReg(ENG_A, R_WRAP, wrapReg(0, PROG_I2C_MASTER_WRAP_BOTTOM, PROG_I2C_MASTER_WRAP_TOP));
   writeReg(ENG_A, R_OUTCFG, I2C_SDA_ENG | (1 << 5) | (I2C_SDA_ENG << 10));
-  writeReg(ENG_A, R_MISC, 1 | (I2C_SCL_ENG << 3) | (1 << 8) | (1 << 10) | (1 << 13));
+  writeReg(ENG_A, R_MISC, 1 | (I2C_SCL_ENG << 3) | (1 << 8) | (1 << 13));
   writeReg(ENG_A, R_INCFG, I2C_SDA_ENG);
   writeReg(ENG_A, R_CTRL, 1); delay(5);
   Serial.println();

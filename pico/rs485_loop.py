@@ -71,7 +71,7 @@ def setup_tx(baud):
     chip.write(ENG_A, R_CLKDIV, clkdiv_for(baud))
     chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
     chip.write(ENG_A, R_OUTCFG, TX_PIN | (1 << 5) | (TX_PIN << 10))
-    chip.write(ENG_A, R_MISC, 1 | (TX_PIN << 3) | (1 << 8) | (1 << 10) | (1 << 11))
+    chip.write(ENG_A, R_MISC, 1 | (TX_PIN << 3) | (1 << 8) | (1 << 11))
     chip.write(ENG_A, R_INCFG, 0)
     chip.start(ENG_A)
 

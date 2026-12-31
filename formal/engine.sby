@@ -1,0 +1,81 @@
+# The v1.0 engine's safety rules (engine_props.sv). Run with: bash formal/run.sh engine [task ...]
+[tasks]
+r1nolisten_ff4      r1nolisten ff4 bmc
+r1_ff4_bmc     r1 ff4 bmc
+r1_ff4         r1 ff4 prove
+r1_m64         r1 m64 prove
+r1_m1k         r1 m1k prove
+r1l_ff4        r1l ff4 prove
+r1l_m1k        r1l m1k prove
+r2_ff4_bmc     r2 ff4 bmc
+r2_ff4         r2 ff4 prove
+r2_m64         r2 m64 prove
+r2_m1k         r2 m1k prove
+r3_ff4_bmc     r3 ff4 bmc
+r3_ff4         r3 ff4 prove
+r3_m64         r3 m64 prove
+r3_m1k         r3 m1k prove
+r3nj_ff4_bmc   r3nj ff4 bmc
+r3nj_ff4       r3nj ff4 prove
+r3nj_m64       r3nj m64 prove
+r5_ff4_bmc     r5 ff4 bmc
+r5_ff4         r5 ff4 prove
+r5_m64         r5 m64 prove
+r5_m1k         r5 m1k prove
+r5_cover       r5 ff4 cover
+
+[options]
+bmc: mode bmc
+prove: mode prove
+cover: mode cover
+r1nolisten_ff4: depth 12
+r1_ff4_bmc: depth 30
+r1_ff4: depth 4
+r1_m64: depth 4
+r1_m1k: depth 4
+r1l_ff4: depth 4
+r1l_m1k: depth 4
+r2_ff4_bmc: depth 30
+r2_ff4: depth 4
+r2_m64: depth 4
+r2_m1k: depth 4
+r3_ff4_bmc: depth 30
+r3_ff4: depth 4
+r3_m64: depth 4
+r3_m1k: depth 4
+r3nj_ff4_bmc: depth 30
+r3nj_ff4: depth 4
+r3nj_m64: depth 4
+r5_ff4_bmc: depth 30
+r5_ff4: depth 6
+r5_m64: depth 6
+r5_m1k: depth 6
+r5_cover: depth 24
+
+[engines]
+bmc: smtbmc bitwuzla
+prove: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+ff4: read_slang engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v engine_props.sv --top engine_top -G SER=0 -G TXDEPTH=4
+m64: read_slang engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v engine_props.sv --top engine_top -G SER=1 -G TXDEPTH=64
+m1k: read_slang engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v engine_props.sv --top engine_top -G SER=1 -G TXDEPTH=1024
+prep -top engine_top
+
+[files]
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+engine_props.sv
+r1: defs.svh defs/r1.svh
+r1nolisten: defs.svh defs/r1nolisten.svh
+r1l: defs.svh defs/r1l.svh
+r2: defs.svh defs/r2.svh
+r3: defs.svh defs/r3.svh
+r3nj: defs.svh defs/r3nj.svh
+r5: defs.svh defs/r5.svh

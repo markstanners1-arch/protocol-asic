@@ -31,15 +31,11 @@ slot:
     push   block                   ; the eight levels seen, bits 15:8
     jmp    entry
 reset:
-    set    x, 7
-    set    pindirs, 1              ; line low
-reset_low:
-    jmp    x--, reset_low  [31]    ; 8 x 64 us: low 514 us in all
-    set    pindirs, 0      [31]    ; let go; 64 us
-    mov    y, y            [2]     ; 6 us more (no-op)
-    in     pins, 1                 ; t = 70 us after the release: presence?
-    set    x, 7
-reset_high:
-    jmp    x--, reset_high [31]    ; 512 us before the next command (presence and recovery over)
+    nop                            ; (one tick, as the v0.4 loop's set x did)
+    set    pindirs, 1      [255]   ; line low, 256 ticks
+    nop                            ; 257 ticks: low 514 us in all
+    set    pindirs, 0      [34]    ; let go; t = 70 us after the release:
+    in     pins, 1         [255]   ; presence?
+    nop                    [1]     ; 516 us from the sample to the push (presence and recovery over)
     push   block                   ; bit 15 = 0 if a device answered
     jmp    entry

@@ -1,0 +1,34 @@
+# A host read changes nothing but the documented (rdfree_props.sv): two whole clusters, the same but for what the host
+# bus shows on clocks without a write or a word-taking read. Run with: bash formal/run.sh rdfree [task ...]
+[tasks]
+bmc
+prove
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 4
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 4
+
+[engines]
+bmc: smtbmc bitwuzla
+prove: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v rdfree_props.sv --top rdfree_top -G NENG=4 -G TXDEPTH0=64 -G SER0=1
+prep -top rdfree_top
+
+[files]
+src/cluster.v
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+rdfree_props.sv

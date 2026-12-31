@@ -1,0 +1,21 @@
+# Limit probe, expected to FAIL: read data (HS6) with SCK held only 2 clocks per half period.
+# The documented limit is 4 clocks (SCK at most clk/8); HS6 is proved at 3 in host_spi.sby (task rdata3).
+
+[tasks]
+rdata2
+
+[options]
+mode bmc
+depth 150
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D HS_MINH=2 host_spi.v host_spi_props.sv --top host_spi_top
+prep -top host_spi_top
+
+[files]
+src/host_spi.v
+host_spi_props.sv

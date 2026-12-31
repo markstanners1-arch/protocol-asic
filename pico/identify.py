@@ -161,7 +161,7 @@ def i2c_scan(scl, sda):
     chip.write(0, R_CLKDIV, round(CHIP_HZ / (10 * 100000)) - 1)            # 100 kHz
     chip.write(0, R_WRAP, wrap_reg(0, b, t))
     chip.write(0, R_OUTCFG, sda | (1 << 5) | (sda << 10))
-    chip.write(0, R_MISC, 1 | (scl << 3) | (1 << 8) | (1 << 10) | (1 << 13))  # side-set on SCL's direction: open drain
+    chip.write(0, R_MISC, 1 | (scl << 3) | (1 << 8) | (1 << 13))  # side-set on SCL's direction: open drain
     chip.write(0, R_INCFG, sda)
     chip.drain(0)
     chip.start(0)

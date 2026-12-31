@@ -6,10 +6,13 @@ Transactions, at 100 kHz and again at 400 kHz: probe 0x50 (ACK), probe 0x57 (nob
 0x0020, ACK polling until the write cycle ends, a random read of the 4 bytes (repeated START), the original put back.
 No leads to add: engine B reads the pads engine A drives. PASS only if every transaction matched byte for byte."""
 import time
-from chip_host import Chip, wrap_reg, ENG_A, ENG_B, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_TX, R_RX, R_FILTER
-from programs import PROGRAMS, LABELS
+from chip_host import Chip, ENG_A, ENG_B, R_TX, R_RX, R_FILTER
+from programs import LABELS
 
-CHIP_HZ = 12_000_000
+try:
+    CHIP_HZ
+except NameError:
+    CHIP_HZ = 50_000_000                   # the Mojo v3 (instruction set v1.0); 40_000_000 the Colorlight i9
 SCL, SDA = 2, 3
 DEV, MEM, N = 0x50, 0x0020, 4
 chip = Chip(CHIP_HZ)
@@ -20,22 +23,11 @@ heard = []           # what engine A replied, same format
 
 
 def setup(khz):
-    words, wb, wt = PROGRAMS["i2c_master"]
     chip.stop(ENG_A); chip.stop(ENG_B)
     chip.write(ENG_A, R_FILTER, 0)
-    chip.load_program(ENG_A, words)
-    chip.write(ENG_A, R_CLKDIV, round(CHIP_HZ / (10 * khz * 1000)) - 1)             # 10 ticks a bit
-    chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-    chip.write(ENG_A, R_OUTCFG, SDA | (1 << 5) | (SDA << 10))
-    chip.write(ENG_A, R_MISC, 1 | (SCL << 3) | (1 << 8) | (1 << 10) | (1 << 13))
-    chip.write(ENG_A, R_INCFG, SDA)
-    words, wb, wt = PROGRAMS["i2c_sniff"]
-    chip.load_program(ENG_B, words)
-    chip.write(ENG_B, R_CLKDIV, 0)                                                   # every clock: SCL at 400 kHz is 30 ticks
-    chip.write(ENG_B, R_WRAP, wrap_reg(0, wb, wt))
-    chip.write(ENG_B, R_OUTCFG, 0)
-    chip.write(ENG_B, R_MISC, 1 << 11)                                               # out_right 1, in_right 0 (MSB first)
-    chip.write(ENG_B, R_INCFG, SCL | (SDA << 5))                                     # in_base = SCL, jmp_pin = SDA
+    chip.setup(ENG_A, "i2c_master", round(CHIP_HZ / (10 * khz * 1000)) - 1,         # 10 ticks a bit
+               out_base=SDA, out_count=1, set_base=SDA, set_count=1, side_base=SCL, in_base=SDA)
+    chip.setup(ENG_B, "i2c_sniff", 0, out_right=True, in_base=SCL, jmp_pin=SDA)     # every clock; MSB first in
     chip.drain(ENG_A); chip.drain(ENG_B)
     chip.start(ENG_B)
     chip.start(ENG_A)

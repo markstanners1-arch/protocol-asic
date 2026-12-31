@@ -386,6 +386,8 @@ Plug the board straight into a PC socket.
 | GP20 (pin 26) | P2 pin 16 (J20) | IRQ |
 | GP1 (pin 2) | P3 pin 15 (E2) | engine pin 0: engine A's UART out (`pico/regression.py`) |
 | GP2 (pin 4) | P3 pin 9 (C3) | engine pin 15: test pulses and levels from the Pico |
+| GP26 (pin 31) | P2 pin 3 (K18) | the chip's rst_n, low resets the chip (`pico/v1_bench.py`) |
+| (jumper on the i9) P3 pin 14 (D2) | P3 pin 6 (A18) | engine pin 1 into engine pin 19, the loopback (`pico/net_loop.py`, `pico/fdx_loop.py`); out for the RS-485 adapter |
 
 ## If it doesn't answer: bench helpers (`esp32\rerun.ps1 -Cmd <letter>`)
 

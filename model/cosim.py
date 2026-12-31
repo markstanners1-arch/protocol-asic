@@ -1,4 +1,4 @@
-"""Side-by-side test: the Verilog engine (src/engine.v) against the Python model (model/engine.py).
+"""Side-by-side test: the Verilog engine (src/engine.v) against the Python model (model/engine.py), v1.0 (32-bit words).
 
 Generates random programs, random configurations, random pin activity and random host traffic,
 runs them through both, and compares the complete engine state after every system clock.
@@ -19,7 +19,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-from engine import Engine, Config  # noqa: E402
+from engine import Engine, Config, PWORDS  # noqa: E402
 
 SUITE = r"D:\Tools\oss-cad-suite"
 BUILD = os.path.join(ROOT, "test", "build")
@@ -27,57 +27,73 @@ CRC_UNIT = os.environ.get("CRC", "1") != "0"
 TXDEPTH0 = int(os.environ.get("TXDEPTH0", "1024"))
 ENV = dict(os.environ, PATH=os.pathsep.join([os.path.join(SUITE, "bin"), os.path.join(SUITE, "lib"), os.environ["PATH"]]))
 CFG_FIELDS = ["clkdiv", "start", "wrap_bottom", "wrap_top", "out_base", "out_count", "set_base", "set_count",
-              "side_base", "side_count", "side_opt", "side_dir", "in_base", "jmp_pin", "out_right", "in_right", "fault_addr",
+              "side_base", "side_count", "listen", "side_dir", "in_base", "jmp_pin", "out_right", "in_right", "fault_addr",
               "kind", "sercfg", "serdiv", "crcpoly", "crcinit",     # kind 0 = the serialiser engine (0), 1 = a plain one
               "rx_pin", "rx_raw", "rx_both", "rxgap"]
-BOOLS = ("side_opt", "side_dir", "out_right", "in_right", "rx_raw", "rx_both")
+BOOLS = ("listen", "side_dir", "out_right", "in_right", "rx_raw", "rx_both")
 EVENTS = ["start", "abort", "done", "underrun", "crc_sent", "end_sent", "in_crc", "time_crc", "wait_ser", "pull_busy",
           "refill_blocked", "pull_not_ready", "under_not_ready",
-          "rx_change", "rx_refused", "rx_lock", "rx_frame", "rx_over", "rx_bpop", "fdx", "fdx_held", "fdx_both", "tx_full"]
-OPNAMES = ["jmp", "wait", "in", "out", "push/pull", "mov", "set", "time"]
+          "rx_change", "rx_refused", "rx_lock", "rx_frame", "rx_over", "rx_bpop", "fdx", "fdx_held", "fdx_both", "tx_full",
+          "hi_pc", "long_delay", "side3", "setx", "addx", "alu", "jmp_new", "flag_req", "flag_wait", "wait_flag",
+          "cap_push", "cap_full", "cap_drop", "err0", "err1", "err2"]
+OPNAMES = ["jmp", "wait", "in", "out", "push/pull", "mov", "set", "time", "setx", "sety", "addx", "addy", "flag",
+           "res13", "res14", "res15"]
 
 
 def disasm(w):
-    op, mid, a = (w >> 13) & 7, (w >> 8) & 31, w & 0xFF
-    return f"{w:04x}  {OPNAMES[op]:9s} mid={mid:2d} a7:5={a >> 5} a4:0={a & 31:2d}"
+    op, en, side, dly, a = (w >> 28) & 15, (w >> 27) & 1, (w >> 24) & 7, (w >> 16) & 0xFF, w & 0xFFFF
+    return f"{w:08x}  {OPNAMES[op]:9s} en={en} side={side} delay={dly:3d} a15:12={a >> 12:2d} a11:8={(a >> 8) & 15:2d} a7:0={a & 0xFF:3d}"
 
 
 def random_word(rnd):
-    """Half fully random (exercises every encoding, reserved ones too), half biased towards useful code."""
+    """Half fully random (every encoding, reserved ones too), half biased towards useful code."""
     if rnd.random() < 0.5:
-        return rnd.getrandbits(16)
-    op = rnd.choice([0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7])
-    mid = rnd.choice([0, 0, 0, rnd.getrandbits(5)])
-    a = rnd.getrandbits(8)
-    if op == 1 and rnd.random() < 0.7:          # WAIT: keep pins near the active ones, timeouts often
-        a = (a & 0xE0) | rnd.randrange(8)
-    if op == 1 and rnd.random() < 0.15:         # WAIT on the serialiser (index 24), either level
-        a = (a & 0xC0) | 24
-    if op == 5 and rnd.random() < 0.3:          # MOV ser, from x / y / null / osr: frames and aborts
-        a = (3 << 5) | (rnd.choice([0, 0, 1, 2]) << 3) | rnd.choice([1, 1, 2, 2, 3, 7])
-    if op == 6 and rnd.random() < 0.5:          # SET x/y to a small count, so MOV ser frames finish in time
-        a = (rnd.choice([1, 2]) << 5) | rnd.choice([0, 1, 1, 2, 2, 3, 4, 5])
-    if op == 7 and rnd.random() < 0.6:          # TIME: mostly start and capture, so measurements get exercised
-        a = (rnd.choice([0, 0, 2, 3, 4, 5]) << 5) | (a & 31)
-    return (op << 13) | (mid << 8) | a
+        w = rnd.getrandbits(32)
+        if rnd.random() < 0.8:                   # long delays mostly short, or a test only counts them down
+            w &= ~(0xF8 << 16)
+        return w
+    op = rnd.choice([0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 7, 8, 9, 10, 11, 12, 12])
+    en, side = rnd.getrandbits(1), rnd.getrandbits(3)
+    dly = rnd.choice([0, 0, 0, 0, 1, 2, rnd.randrange(8), rnd.randrange(40)])
+    a = rnd.getrandbits(16)
+    if op == 0:                                  # JMP: an address in the program, every condition, flags
+        a = (a & 0xFF00) | rnd.randrange(64)
+    if op == 1 and rnd.random() < 0.7:           # WAIT: a near pin, a flag, the serialiser or the receiver
+        src = rnd.choice([0, 0, 1, 2, 2, 3, 4])
+        a = (a & 0xC400) | (src << 11) | rnd.randrange(8)
+    if op == 5 and rnd.random() < 0.3:           # MOV ser, from x / y / null / osr: frames and aborts
+        a = (3 << 12) | (rnd.choice([0, 0, 1, 2]) << 8) | rnd.choice([1, 1, 2, 2, 3, 7])
+    elif op == 5 and rnd.random() < 0.4:         # the ALU on x, y, isr, osr
+        a = (rnd.choice([1, 2, 6, 7]) << 12) | (rnd.randrange(3, 8) << 8) | rnd.randrange(9)
+    if op == 6 and rnd.random() < 0.5:           # SET x/y to a small count, so MOV ser frames finish in time
+        a = (rnd.choice([1, 2]) << 13) | rnd.choice([0, 1, 1, 2, 2, 3, 4, 5])
+    if op in (8, 9) and rnd.random() < 0.5:      # SETX / SETY: often small, sometimes near the ends
+        a = rnd.choice([0, 1, 2, 3, 5, 0xFFFF, 0x8000, 0x7FFF])
+    if op == 7 and rnd.random() < 0.6:           # TIME: mostly start and capture
+        a = (rnd.choice([0, 0, 2, 3, 4, 5]) << 13) | (a & 0x1FFF)
+    if op == 12:                                 # FLAG: set, clear, set-and-wait
+        a = (rnd.choice([0, 0, 1, 1, 2, 3]) << 14) | (a & 0x3FF8) | rnd.randrange(8)
+    return (op << 28) | (en << 27) | (side << 24) | (dly << 16) | a
 
 
 def random_test(rnd, ncycles):
-    prog = [random_word(rnd) for _ in range(32)]
-    for i in range(1, 31):                       # around a MOV ser: often "set x, n" before (a short frame) and a
+    prog = [random_word(rnd) for _ in range(PWORDS)]
+    for i in range(1, PWORDS - 1):               # around a MOV ser: often "set x, n" before (a short frame) and a
         w = prog[i]                              # "wait 0, ser" after, so frames start and finish inside the test
-        if w >> 13 == 5 and (w >> 5) & 7 == 3:
-            if w & 7 in (1, 2) and rnd.random() < 0.6:
-                prog[i] = w & ~0x18
-                prog[i - 1] = (6 << 13) | ((w & 7) << 5) | rnd.choice([1, 1, 2, 2, 3, 5, 8])
+        if w >> 28 == 5 and (w >> 12) & 15 == 3:
+            if w & 15 in (1, 2) and rnd.random() < 0.6:
+                prog[i] = w & ~0x0700
+                prog[i - 1] = (6 << 28) | ((w & 15) << 13) | rnd.choice([1, 1, 2, 2, 3, 5, 8])
             if rnd.random() < 0.6:
-                prog[i + 1] = (1 << 13) | (rnd.choice([0, 0, 0, 0x40]) | 24)
-    wb, wt = sorted(rnd.randrange(32) for _ in range(2))
-    cfg = dict(clkdiv=rnd.choice([0, 0, 0, 1, 2, 3]), start=rnd.randrange(32), wrap_bottom=wb, wrap_top=wt,
+                prog[i + 1] = (1 << 28) | (rnd.choice([0, 0, 0, 0x4000]) | (3 << 11))
+    big = rnd.random() < 0.2                     # addresses past 63 (taken modulo 64)
+    wb, wt = sorted(rnd.randrange(64) for _ in range(2))
+    cfg = dict(clkdiv=rnd.choice([0, 0, 0, 1, 2, 3]), start=rnd.randrange(256 if big else 64), wrap_bottom=wb + (64 if big else 0),
+               wrap_top=wt + (128 if big else 0),
                out_base=rnd.randrange(32), out_count=rnd.randrange(17), set_base=rnd.randrange(32),
-               set_count=rnd.randrange(6), side_base=rnd.randrange(32), side_count=rnd.randrange(3),
-               side_opt=rnd.randrange(2), side_dir=rnd.randrange(2), in_base=rnd.randrange(32), jmp_pin=rnd.randrange(32),
-               out_right=rnd.randrange(2), in_right=rnd.randrange(2), fault_addr=rnd.randrange(32),
+               set_count=rnd.randrange(6), side_base=rnd.randrange(32), side_count=rnd.randrange(4),
+               listen=int(rnd.random() < 0.15), side_dir=rnd.randrange(2), in_base=rnd.randrange(32), jmp_pin=rnd.randrange(32),
+               out_right=rnd.randrange(2), in_right=rnd.randrange(2), fault_addr=rnd.randrange(256 if big else 64),
                kind=rnd.choice([0, 0, 0, 1, 1]), serdiv=rnd.choice([0, 0, 0, 1, 2, 3, rnd.randrange(24)]),
                crcpoly=rnd.choice([0xEDB88320, 0xA001, 0x8C, rnd.getrandbits(32), rnd.getrandbits(16)]),
                crcinit=rnd.choice([0, 0xFFFFFFFF, 0xFFFF, rnd.getrandbits(32)]))
@@ -114,12 +130,18 @@ def random_test(rnd, ncycles):
     push_rate = rnd.choice([0.05, 0.3, 0.3, 0.7])
     push_stop = rnd.choice([ncycles, ncycles, ncycles // 2, 300])   # a host that stops feeding: underruns in long runs
     to_rx = bool(focus) or rnd.random() < 0.6                        # the host asks for receive early on
-    to_mode = 2 if (not focus or rnd.random() < 0.5) and rnd.random() < 0.5 else 16    # receive (2) or full duplex (16)
+    to_mode = rnd.choice([2, 2, 16, 16, 32]) if not focus else rnd.choice([2, 16])     # receive, full duplex, capture
+    if to_rx and to_mode == 32 and cfg["kind"] == 0 and rnd.random() < 0.7:
+        s0 = cfg["start"] % PWORDS                   # capture: a sampling loop at the start, so the buffer fills
+        prog[s0] = (2 << 28) | rnd.choice([0, 4, 8, 1])                         # in pins, n
+        prog[(s0 + 1) % PWORDS] = (4 << 28) | (rnd.getrandbits(1) << 13)        # push block / noblock
+        prog[(s0 + 2) % PWORDS] = s0                                             # jmp to the start
     req_rate = rnd.choice([0.0, 0.005, 0.02])                        # later direction writes and arms, at random
     bpop_rate = rnd.choice([0.0, 0.05, 0.3])                         # 0: a host that never reads (overruns)
     if focus:
         req_rate, bpop_rate = 0.0, rnd.choice([0.0, 0.0, 0.01])
     rxbit = 1 << cfg["rx_pin"]
+    flags = rnd.getrandbits(8)
     for t in range(ncycles):
         if t >= push_stop:
             push_rate = 0
@@ -140,10 +162,12 @@ def random_test(rnd, ncycles):
         elif to_rx and t == 5:
             req = 4                                                  # arm
         elif rnd.random() < req_rate:
-            req = rnd.choice([1, 3, 17, 4, 4])                       # a mode write (any of the three) or an arm
+            req = rnd.choice([1, 3, 17, 33, 4, 4])                   # a mode write (any of the four) or an arm
         if rnd.random() < bpop_rate:
             req |= 8
-        stim.append((pins, push, pop, pins_fall, req))
+        flags = flags if rnd.random() < 0.9 else rnd.getrandbits(8)          # the cluster's flags: steady, then change
+        fl = flags | ((rnd.getrandbits(3) if rnd.random() < 0.05 else 0) << 8) | ((rnd.getrandbits(3) if rnd.random() < 0.02 else 0) << 11)
+        stim.append((pins, push, pop, pins_fall, req, fl))
     return prog, cfg, stim
 
 
@@ -155,16 +179,18 @@ def run_model(prog, cfg, stim, events=None):
     c.set_sercfg_word(cfg["sercfg"])
     eng = Engine(prog, c)
     lines = []
-    for pins, push, pop, pins_fall, req in stim:
+    for pins, push, pop, pins_fall, req, fl in stim:
         popped = eng.clock(pins, push=(push & 0xFFFF) if push >> 16 else None, pop=bool(pop), pins_fall=pins_fall,
-                           mode_wr=(2 if req & 16 else (req >> 1) & 1) if req & 1 else None, arm=bool(req & 4),
-                           bpop=bool(req & 8))
+                           mode_wr=(3 if req & 32 else 2 if req & 16 else (req >> 1) & 1) if req & 1 else None,
+                           arm=bool(req & 4), bpop=bool(req & 8), flags=fl & 0xFF, err_clr=(fl >> 8) & 7,
+                           err_set=(fl >> 11) & 7)
         lines.append(f"{eng.pc} {eng.x:04x} {eng.y:04x} {eng.osr:04x} {eng.osr_count} {eng.isr:04x} "
                      f"{eng.isr_count} {eng.delay} {eng.sw:04x} {int(eng.sw_run)} {eng.pins_out:08x} "
-                     f"{eng.out_dir:08x} {len(eng.txf)} {len(eng.rxf)} "
+                     f"{eng.dirs_out:08x} {len(eng.txf)} {len(eng.rxf)} "
                      f"{'-' if popped is None else format(popped, '04x')} "
                      f"{int(eng.ser_busy)} {int(eng.ser_under)} {eng.crc:08x} {eng.rxstat:04x} "
-                     f"{'-' if eng.bpopped is None else format(eng.bpopped, '04x')} {len(eng.rxb)} {int(eng.rx_hold is not None)} {eng.rxwords}")
+                     f"{'-' if eng.bpopped is None else format(eng.bpopped, '04x')} {len(eng.rxb)} {int(eng.rx_hold is not None)} {eng.rxwords} "
+                     f"{eng.flag_set:02x} {eng.flag_clr:02x} {eng.err} {int(eng.would_accept())}")
     if events is not None:
         for k in EVENTS:
             events[k] += 1 if eng.events[k] else 0
@@ -209,7 +235,7 @@ def run_verilog(tests):
     return out
 
 
-HEAD = "pc x    y    osr  oc isr  ic dl sw   r pins_out out_dir  tx rx pop  busy under crc      rxst bpop rb held rxw"
+HEAD = "pc x    y    osr  oc isr  ic dl sw   r pins_out out_dir  tx rx pop  busy under crc      rxst bpop rb held rxw fs fc er acc"
 
 
 def main():
@@ -239,9 +265,9 @@ def main():
                     for k in range(max(0, cyc - 4), cyc + 1):
                         print(f"  model  {mlines[k]}")
                         print(f"  verilog{' ' if mlines[k] == vlines[i][k] else '*'}{vlines[i][k]}")
-                    pc_before = int(mlines[cyc - 1].split()[0]) if cyc else cfg["start"]
+                    pc_before = int(mlines[cyc - 1].split()[0]) if cyc else cfg["start"] % PWORDS
                     print(f"instruction at pc {pc_before}: {disasm(prog[pc_before])}")
-                    print("pins / push / pop / pins_fall / req this clock:", [hex(v) for v in stim[cyc]])
+                    print("pins / push / pop / pins_fall / req / fl this clock:", [hex(v) for v in stim[cyc]])
                 break
     total = ntests * ncycles
     print("tests reaching: " + ", ".join(f"{k} {v}" for k, v in events.items()))

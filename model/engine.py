@@ -1,4 +1,4 @@
-"""Clock-by-clock model of one engine, written from docs/isa.md (v0.3).
+"""Clock-by-clock model of one engine, written from the v1.0 instruction set (32-bit words; docs/isa.md). Flags and the FIFO patch between engines live in model/cluster.py.
 
 This is the reference ("the calculated values"): the Verilog engine must match it
 on every system clock. Keep it plain and literal; speed doesn't matter, clarity does.
@@ -23,7 +23,7 @@ M32 = 0xFFFFFFFF
 FIFO_DEPTH = 4                  # RX FIFO, and the TX FIFO of an engine without the serialiser
 SER_FIFO_DEPTH = 64             # TX FIFO of the engine with the serialiser on the FPGA builds (Config.ser_depth)
 ASIC_SER_DEPTH = 1024           # ... and on the Tiny Tapeout chip (8x4 tiles, 10 Nov 2026)
-SER_WAIT_INDEX = 24             # WAIT index that reads "serialiser busy"
+PWORDS = 64                     # instructions an engine holds; every program address is taken modulo this
 END_HALF_BITS = 6               # end-of-frame marker: the line held high for this many half-bits
 
 
@@ -32,15 +32,15 @@ class Config:
     clkdiv: int = 0
     start: int = 0
     wrap_bottom: int = 0
-    wrap_top: int = 31
+    wrap_top: int = PWORDS - 1
     out_base: int = 0
     out_count: int = 1
     set_base: int = 0
     set_count: int = 1
     side_base: int = 0
-    side_count: int = 0
-    side_opt: bool = False
+    side_count: int = 0          # 0-3; each instruction says whether it side-sets (its enable bit)
     side_dir: bool = False       # side-set writes directions (open drain) instead of levels
+    listen: bool = False         # MISC[10] LISTEN: the engine drives no pin (its directions read 0; the program's are kept)
     in_base: int = 0
     jmp_pin: int = 0
     out_right: bool = True
@@ -77,7 +77,7 @@ class Config:
     def for_program(cls, prog, **kw):
         """Take the wrap and side-set settings from an assembled program."""
         return cls(wrap_bottom=prog.wrap_bottom, wrap_top=prog.wrap_top,
-                   side_count=prog.side_count, side_opt=prog.side_opt, side_dir=prog.side_dir, **kw)
+                   side_count=prog.side_count, side_dir=prog.side_dir, **kw)
 
     @property
     def tx_depth(self):
@@ -105,8 +105,8 @@ class Config:
 # After every clock, check_ranges() stops the model dead if anything has strayed
 # (the Python equivalent of Ada's "type Word is mod 2**16" and "range 0 .. 16").
 RANGES = {
-    "pc": (0, 31), "x": (0, M16), "y": (0, M16), "osr": (0, M16), "isr": (0, M16),
-    "osr_count": (0, 16), "isr_count": (0, 16), "delay": (0, 31), "sw": (0, M16),
+    "pc": (0, PWORDS - 1), "x": (0, M16), "y": (0, M16), "osr": (0, M16), "isr": (0, M16),
+    "osr_count": (0, 16), "isr_count": (0, 16), "delay": (0, 255), "err": (0, 7), "flag_set": (0, 255), "flag_clr": (0, 255), "sw": (0, M16),
     "div": (0, M16), "out_val": (0, M32), "out_dir": (0, M32), "sync1": (0, M32), "sync2": (0, M32),
     "crc": (0, M32), "ser_phase": (0, 3), "ser_words": (0, M16), "ser_sh": (0, M16), "ser_bit": (0, 31),
     "ser_half": (0, 1), "ser_div": (0, M16), "ser_skip": (0, 7), "ser_pre": (0, 64),
@@ -122,10 +122,9 @@ CHECK_RANGES = True
 FILL, DATA, CRC, END = 0, 1, 2, 3
 # receiver states
 RX_IDLE, RX_HUNT, RX_DATA, RX_DONE = 0, 1, 2, 3
-RX_WAIT_INDEX = 25              # WAIT index that reads "a received frame is ready"
 RX_LOCK_RUN = 16                # alternating bits needed before the SFD's closing "11" counts
 RX_KEY = 5                      # SERCFG[15:13] must hold this for a write to change the mode ([8:7])
-MODE_TX, MODE_RX, MODE_FDX = 0, 1, 2   # engine 0's mode: transmit, receive, full duplex
+MODE_TX, MODE_RX, MODE_FDX, MODE_CAP = 0, 1, 2, 3   # engine 0's mode: transmit, receive, full duplex, capture
 FDX_TX_WORDS, FDX_RX_WORDS = 16, 48     # full duplex: the 64-word buffer split into two rings
 USB_EOP_J = 4                   # USB mode: the END phase's half-bits 0-3 are SE0, 4-5 J; the receiver listens from 4
 USB_CRC16_RESIDUE = 0xB001      # the fixed CRC16 checker's register after a good DATA packet (0x800D unreflected)
@@ -154,18 +153,25 @@ def crc_step(crc, poly, bit):
 class Engine:
     def __init__(self, program, cfg):
         words = program.words if hasattr(program, "words") else list(program)
-        self.mem = (list(words) + [0] * 32)[:32]
+        self.mem = [w & M32 for w in (list(words) + [0] * PWORDS)[:PWORDS]]
         self.cfg = cfg
         self.reset()
 
     def reset(self):
         c = self.cfg
-        self.pc = c.start
+        self.pc = c.start % PWORDS
         self.x = self.y = 0
         self.osr, self.osr_count = 0, 16
         self.isr, self.isr_count = 0, 0
         self.delay = 0
         self.sw, self.sw_run = 0, False
+        self.fwait = False          # FLAG set-and-wait: the flag has been set, waiting for it to clear
+        self.err = 0                # ERR (sticky): [0] PUSH noblock dropped, [1] host TX write dropped, [2] host RX read empty
+        self._err_set = 0
+        self._flags0 = 0            # the cluster's flags at the start of this clock
+        self.flag_set = self.flag_clr = 0   # this clock's requests to the cluster's flags
+        self._tx0 = 0
+        self._cap_wrote = False
         self.div = 0
         self.out_val = 0
         self.out_dir = 0
@@ -227,7 +233,11 @@ class Engine:
                        "in_crc": 0, "time_crc": 0, "wait_ser": 0, "pull_busy": 0,
                        "refill_blocked": 0, "pull_not_ready": 0, "under_not_ready": 0,
                        "rx_change": 0, "rx_refused": 0, "rx_lock": 0, "rx_frame": 0, "rx_over": 0, "rx_bpop": 0,
-                       "fdx": 0, "fdx_held": 0, "fdx_both": 0, "tx_full": 0}
+                       "fdx": 0, "fdx_held": 0, "fdx_both": 0, "tx_full": 0,
+                       # v1.0
+                       "hi_pc": 0, "long_delay": 0, "side3": 0, "setx": 0, "addx": 0, "alu": 0, "jmp_new": 0,
+                       "flag_req": 0, "flag_wait": 0, "wait_flag": 0, "cap_push": 0, "cap_full": 0, "cap_drop": 0,
+                       "err0": 0, "err1": 0, "err2": 0}
 
     def _rx_reset(self, armed=False):
         """The receiver's decoder and frame status back to the start (the samplers and the direction are kept)."""
@@ -245,8 +255,9 @@ class Engine:
 
     @property
     def rx_mode(self):
-        """Receive only (the half-duplex receive mode): the interlocks that keep the program and the host out."""
-        return self.mode == MODE_RX
+        """Receive or capture (the buffer is filling for the host): the interlocks that keep the program's PULL, MOV ser
+        and the host's writes out."""
+        return self.mode in (MODE_RX, MODE_CAP)
 
     @property
     def rx_on(self):
@@ -286,7 +297,10 @@ class Engine:
 
     @property
     def dirs_out(self):
-        """The pin directions: the program's, with D+ and D- driven while the serialiser owns them in USB mode."""
+        """The pin directions: the program's, with D+ and D- driven while the serialiser owns them in USB mode; none
+        while LISTEN is on."""
+        if self.cfg.listen:
+            return 0
         if self.usb_on and self.ser_own:
             return self._write(self.out_dir, self.cfg.out_base, 2, 3)
         return self.out_dir
@@ -302,6 +316,10 @@ class Engine:
         return self.rx_words if self.cfg.ser else 0
 
     # ---- host side ----
+    def would_accept(self):
+        """A host push in this clock would be taken (decided on the state at the start of the clock)."""
+        return len(self.txf) < self.tx_cap and not (self.cfg.ser and self.rx_mode)
+
     def tx_put(self, word):
         """Queue a host push for the next clock. False if it would be refused."""
         if len(self.txf) >= self.tx_cap or self._push is not None:
@@ -319,15 +337,6 @@ class Engine:
     # ---- pins ----
     def _pin(self, n):
         return (self.sync2 >> (n % 32)) & 1
-
-    def _wait_pin(self, n):
-        """What WAIT sees at index n: the pin, except index 24 on the serialiser's engine = serialiser busy."""
-        if self.cfg.ser and n % 32 == SER_WAIT_INDEX:
-            self.events["wait_ser"] += 1
-            return int(self.ser_busy)
-        if self.cfg.ser and n % 32 == RX_WAIT_INDEX:
-            return int(self.rx_ready)
-        return self._pin(n)
 
     def _pins_from(self, base, count):
         return sum(self._pin(base + i) << i for i in range(count))
@@ -383,13 +392,17 @@ class Engine:
         return v
 
     # ---- one system clock ----
-    def clock(self, pins_in=0, push=None, pop=False, pins_fall=None, mode_wr=None, arm=False, bpop=False, pins_rx=None):
+    def clock(self, pins_in=0, push=None, pop=False, pins_fall=None, mode_wr=None, arm=False, bpop=False, pins_rx=None,
+              flags=0, err_clr=0, err_set=0):
         """One system clock. Returns the word the host popped, or None.
         pins_fall: the pins at the falling edge before this rising edge (default: pins_in).
         pins_rx: the pins at this rising edge as the receiver sees them, before the chip's filter (default: pins_in).
         Engine 0 only: mode_wr = 0 / 1 / 2, a keyed SERCFG write asking for transmit / receive / full duplex; arm = an
         RXCFG write with the arm bit; bpop = a host read of a received word (0x26 in receive mode, 0x37 in receive or
-        full duplex; the word is left in self.bpopped)."""
+        full duplex; the word is left in self.bpopped).
+        flags: the cluster's 8 flags at the start of this clock; this clock's requests are left in flag_set / flag_clr.
+        err_clr: a host write of 1s to ERR; err_set: ERR bits the cluster sets (a patched engine's host access). A set
+        beats a clear in the same clock."""
         c = self.cfg
         if self._push is not None:
             push, self._push = self._push, None
@@ -400,7 +413,7 @@ class Engine:
         mem_fifo = c.ser                              # the deep FIFO: a one-port memory behind a head register
         hv0 = self.tx_hv if mem_fifo else tx0 > 0     # the head word is ready (PULL and the serialiser take it)
         self._tx_ready0, self._tx_popped = hv0, False
-        rx0 = c.ser and self.mode == MODE_RX          # receive mode at the start of the clock
+        rx0 = c.ser and self.rx_mode                  # receive or capture mode at the start of the clock
         fdx0 = c.ser and self.mode == MODE_FDX        # full duplex at the start of the clock
         cap0 = self.tx_cap
         rb0, rhv0, hold0 = len(self.rxb), self.rb_hv, self.rx_hold
@@ -414,6 +427,9 @@ class Engine:
         self._new_hold = None
         self._cap0 = cap0
         pop_ok = pop and len(self.rxf) > 0
+        self._err_set = (err_set & 7) | (2 if push is not None and not push_ok else 0) | (4 if pop and not pop_ok else 0)
+        self._flags0, self.flag_set, self.flag_clr = flags & 0xFF, 0, 0
+        self._tx0, self._cap_wrote = tx0, False
         popped = self.rxf[0] if pop_ok else None
         self.bpopped = None
         self._start, self._crc_clr, self._crc_in = None, False, None
@@ -453,7 +469,7 @@ class Engine:
         elif mem_fifo:
             # the one memory port: a push or a received word writes; else, if the head is empty or taken, the next
             # unread word is read
-            port_w = push_ok or rx_wrote
+            port_w = push_ok or rx_wrote or self._cap_wrote
             unread = tx0 - int(hv0)
             read = not port_w and (not hv0 or self._tx_popped) and unread > 0
             if port_w and (not hv0 or self._tx_popped) and unread > 0:
@@ -498,6 +514,14 @@ class Engine:
         self.rx_f2, self.rx_f1 = self.rx_f1, ((pins_in if pins_fall is None else pins_fall) >> c.rx_pin) & 1
         self.rx_r2, self.rx_r1 = self.rx_r1, ((pins_in if pins_rx is None else pins_rx) >> c.rx_pin) & 1
         self.rx_m2, self.rx_m1 = self.rx_m1, ((pins_in if pins_rx is None else pins_rx) >> ((c.rx_pin + 1) % 32)) & 1
+        self.err = (self.err & ~err_clr & 7) | self._err_set
+        for k in range(3):
+            if self._err_set >> k & 1:
+                self.events[f"err{k}"] += 1
+        if self.flag_set or self.flag_clr:
+            self.events["flag_req"] += 1
+        if self.pc >= 32:
+            self.events["hi_pc"] += 1
         if CHECK_RANGES:
             self.check_ranges()
         return popped
@@ -884,49 +908,91 @@ class Engine:
         self._execute(self.mem[self.pc])
 
     def _next_pc(self):
-        return self.cfg.wrap_bottom if self.pc == self.cfg.wrap_top else (self.pc + 1) % 32
+        return self.cfg.wrap_bottom % PWORDS if self.pc == self.cfg.wrap_top % PWORDS else (self.pc + 1) % PWORDS
+
+    def _flag(self, n):
+        return (self._flags0 >> (n & 7)) & 1
+
+    def _tx_takeable(self):
+        """A PULL would take a word now: the head is ready, the serialiser is not busy, the buffer is the program's."""
+        return self._tx_ready0 and not self.ser_busy and not self.rx_mode
+
+    def _status(self):
+        return (min(len(self.txf), 15) | ((len(self.rxf) & 15) << 4) | int(self.ser_busy) << 8
+                | int(self.ser_under) << 9 | int(self.usb_on and self.usb_ack) << 10)
 
     def _execute(self, w):
         c = self.cfg
-        op = (w >> 13) & 7
-        mid = (w >> 8) & 31
-        a = w & 0xFF
-
-        # split the middle field: [enable] [side value] [delay]
-        dbits = 5 - c.side_count - (1 if c.side_opt else 0)
-        delay = mid & ((1 << dbits) - 1)
-        side_val = (mid >> dbits) & ((1 << c.side_count) - 1)
-        side_en = c.side_count > 0 and (not c.side_opt or (mid >> 4) & 1)
+        op = (w >> 28) & 15
+        side_en = (w >> 27) & 1 and c.side_count > 0
+        side_val = (w >> 24) & ((1 << c.side_count) - 1)
+        delay = (w >> 16) & 0xFF
+        a = w & M16
+        if delay > 31:
+            self.events["long_delay"] += 1
+        if side_en and c.side_count == 3:
+            self.events["side3"] += 1
+        if op in (8, 9):
+            self.events["setx"] += 1
+        elif op in (10, 11):
+            self.events["addx"] += 1
+        elif op == 0 and (a >> 12) >= 8:
+            self.events["jmp_new"] += 1
+        elif op == 5 and (a >> 8) & 7 >= 3 and (a >> 12) & 15 in (1, 2, 6, 7):
+            self.events["alu"] += 1
+        elif op == 1 and (a >> 11) & 7 == 2:
+            self.events["wait_flag"] += 1
+        elif op == 12 and a >> 14 == 2:
+            self.events["flag_wait"] += 1
 
         jump = None        # new pc if this instruction jumps
         stall = False
 
         if op == 0:                                    # JMP
-            cond, addr = a >> 5, a & 31
-            if cond == 0:   take = True
-            elif cond == 1: take = self.x == 0
-            elif cond == 2: take = self.x != 0; self.x = (self.x - 1) & M16
-            elif cond == 3: take = self.y == 0
-            elif cond == 4: take = self.y != 0; self.y = (self.y - 1) & M16
-            elif cond == 5: take = self.x != self.y
-            elif cond == 6: take = self._pin(c.jmp_pin) == 1
-            else:           take = self.osr_count < 16
+            cond, clear, fl, addr = a >> 12, (a >> 11) & 1, (a >> 8) & 7, a & 0xFF
+            if cond == 0:    take = True
+            elif cond == 1:  take = self.x == 0
+            elif cond == 2:  take = self.x != 0; self.x = (self.x - 1) & M16
+            elif cond == 3:  take = self.y == 0
+            elif cond == 4:  take = self.y != 0; self.y = (self.y - 1) & M16
+            elif cond == 5:  take = self.x != self.y
+            elif cond == 6:  take = self._pin(c.jmp_pin) == 1
+            elif cond == 7:  take = self.osr_count < 16
+            elif cond == 8:  take = self._flag(fl) == 1
+            elif cond == 9:  take = self._flag(fl) == 0
+            elif cond == 10: take = self._pin(c.jmp_pin) == 0
+            elif cond == 11: take = self.x < self.y
+            elif cond == 12: take = self.x == self.y
+            elif cond == 13: take = self._tx_takeable()
+            else:            take = False                  # 14, 15 reserved: never
             if take:
                 jump = addr
+                if cond == 8 and clear:
+                    self.flag_clr |= 1 << fl
 
         elif op == 1:                                  # WAIT
-            level, timeout, rel, idx = a >> 7, (a >> 6) & 1, (a >> 5) & 1, a & 31
-            pin = (c.in_base + idx) if rel else idx
-            if self._wait_pin(pin) != level:
+            level, timeout, src, clear, idx = a >> 15, (a >> 14) & 1, (a >> 11) & 7, (a >> 10) & 1, a & 31
+            if src == 0:   v = self._pin(idx)
+            elif src == 1: v = self._pin(c.in_base + idx)
+            elif src == 2: v = self._flag(idx)
+            elif src == 3:
+                v = int(c.ser and self.ser_busy)
+                if c.ser:
+                    self.events["wait_ser"] += 1
+            elif src == 4: v = int(c.ser and self.rx_ready)
+            else:          v = 0                         # 5-7 reserved: read 0
+            if v != level:
                 if timeout and self.y == 0:
                     jump = c.fault_addr
                 else:
                     if timeout:
                         self.y = (self.y - 1) & M16
                     stall = True
+            elif src == 2 and clear and level == 1:
+                self.flag_clr |= 1 << (idx & 7)
 
         elif op == 2:                                  # IN
-            src, n = a >> 5, (a & 15) or 16
+            src, n = (a >> 13) & 7, (a & 15) or 16
             data = {0: lambda: self._pins_from(c.in_base, 16), 1: lambda: self.x, 2: lambda: self.y,
                     3: lambda: 0, 4: lambda: self.isr, 5: lambda: self.osr,
                     6: lambda: self.sw, 7: lambda: self.crc & M16}[src]()
@@ -942,7 +1008,7 @@ class Engine:
             self._crc_in = data & 1 if c.in_right else (data >> (n - 1)) & 1
 
         elif op == 3:                                  # OUT
-            dst, n = a >> 5, (a & 15) or 16
+            dst, n = (a >> 13) & 7, (a & 15) or 16
             mask = (1 << n) - 1
             if c.out_right:
                 data = self.osr & mask
@@ -955,16 +1021,34 @@ class Engine:
             elif dst == 1: self.x = data
             elif dst == 2: self.y = data
             elif dst == 4: self.out_dir = self._write(self.out_dir, c.out_base, n, data)
-            elif dst == 5: jump = data & 31
+            elif dst == 5: jump = data & 0xFF
             elif dst == 6: self.isr, self.isr_count = data, n
 
         elif op == 4:                                  # PUSH / PULL
-            is_pull, cond, block = a >> 7, (a >> 6) & 1, (a >> 5) & 1
+            is_pull, cond, block = a >> 15, (a >> 14) & 1, (a >> 13) & 1
             if not is_pull:
+                cap = c.ser and self.mode == MODE_CAP      # capture: engine 0's PUSH fills the buffer
+                full = (self._tx0 >= c.tx_depth) if cap else len(self.rxf) >= FIFO_DEPTH
                 if cond and self.isr_count < 16:
                     pass
-                elif len(self.rxf) >= FIFO_DEPTH:
-                    stall = bool(block)
+                elif full:
+                    if block:
+                        stall = True
+                    else:
+                        self._err_set |= 1                 # dropped
+                        if cap:
+                            self.events["cap_drop"] += 1
+                            self.rx_over = True
+                            self.events["rx_over"] += 1
+                elif cap:
+                    self.events["cap_push"] += 1
+                    self.txf.append(self.isr)
+                    self._cap_wrote = True
+                    self.rx_words = min(2 * c.ser_depth - 1, self.rx_words + 1)
+                    if self._tx0 + 1 >= c.tx_depth:
+                        self.rx_ready = True               # the buffer is full
+                        self.events["cap_full"] += 1
+                    self.isr, self.isr_count = 0, 0
                 else:
                     self.rxf.append(self.isr)
                     self.isr, self.isr_count = 0, 0
@@ -973,8 +1057,8 @@ class Engine:
                     self.events["pull_busy"] += 1
                 if cond and self.osr_count < 16:
                     pass
-                elif not self._tx_ready0 or self.ser_busy or self.rx_mode:   # while the serialiser is busy, or in
-                    # receive mode, the FIFO is not the program's: PULL finds it empty
+                elif not self._tx_takeable():          # while the serialiser is busy, or in receive or capture
+                    # mode, the FIFO is not the program's: PULL finds it empty
                     if self.txf and not self.ser_busy:
                         self.events["pull_not_ready"] += 1
                     if block:
@@ -986,32 +1070,34 @@ class Engine:
                     self._tx_popped = True
 
         elif op == 5:                                  # MOV
-            dst, mop, src = a >> 5, (a >> 3) & 3, a & 7
+            dst, mop, src = (a >> 12) & 15, (a >> 8) & 7, a & 15
             v = {0: lambda: self._pins_from(c.in_base, 16), 1: lambda: self.x, 2: lambda: self.y,
-                 3: lambda: 0, 4: lambda: self.sw,
-                 5: lambda: (min(len(self.txf), 15) | ((len(self.rxf) & 15) << 4)
-                             | int(self.ser_busy) << 8 | int(self.ser_under) << 9
-                             | int(self.usb_on and self.usb_ack) << 10),
-                 6: lambda: self.isr, 7: lambda: self.osr}[src]()
-            if mop == 1:   v = ~v & M16
-            elif mop == 2: v = _bitrev16(v)
+                 3: lambda: 0, 4: lambda: self.sw, 5: self._status, 6: lambda: self.isr, 7: lambda: self.osr,
+                 8: lambda: self._flags0}.get(src, lambda: 0)()
+            if mop == 1:
+                v = ~v & M16
+            elif mop == 2:
+                v = _bitrev16(v)
+            elif mop >= 3 and dst in (1, 2, 6, 7):     # the ALU: the destination's value op= the source
+                d = {1: self.x, 2: self.y, 6: self.isr, 7: self.osr}[dst]
+                v = {3: d + v, 4: d - v, 5: d ^ v, 6: d & v, 7: d | v}[mop] & M16
             if dst == 0:   self.out_val = self._write(self.out_val, c.out_base, c.out_count, v)
             elif dst == 1: self.x = v
             elif dst == 2: self.y = v
             elif dst == 3: self._start = v             # mov ser: start a frame of v words (0 stops); engine 0 only
-            elif dst == 5: jump = v & 31
+            elif dst == 5: jump = v & 0xFF
             elif dst == 6: self.isr, self.isr_count = v, 0
             elif dst == 7: self.osr, self.osr_count = v, 0
 
         elif op == 6:                                  # SET
-            dst, v = a >> 5, a & 31
+            dst, v = (a >> 13) & 7, a & 31
             if dst == 0:   self.out_val = self._write(self.out_val, c.set_base, c.set_count, v)
             elif dst == 1: self.x = v
             elif dst == 2: self.y = v
             elif dst == 4: self.out_dir = self._write(self.out_dir, c.set_base, c.set_count, v)
 
-        else:                                          # TIME
-            act = a >> 5
+        elif op == 7:                                  # TIME
+            act = (a >> 13) & 7
             if act == 0:   self.sw, self.sw_run = 0, True
             elif act == 1: self.sw_run = False
             elif act == 2: self.x = self.sw
@@ -1020,6 +1106,28 @@ class Engine:
             elif act == 5:
                 self._crc_clr = True                   # time crc reset
                 self.events["time_crc"] += 1
+
+        elif op == 8:  self.x = a                      # SETX
+        elif op == 9:  self.y = a                      # SETY
+        elif op == 10: self.x = (self.x + a) & M16     # ADDX
+        elif op == 11: self.y = (self.y + a) & M16     # ADDY
+
+        elif op == 12:                                 # FLAG
+            act, fl = a >> 14, a & 7
+            if act == 0:
+                self.flag_set |= 1 << fl
+            elif act == 1:
+                self.flag_clr |= 1 << fl
+            elif act == 2:                             # set, then wait until clear
+                if not self.fwait:
+                    self.flag_set |= 1 << fl
+                    self.fwait = True
+                    stall = True
+                elif self._flag(fl):
+                    stall = True
+                else:
+                    self.fwait = False
+        # 13-15 reserved: nothing
 
         # side-set happens on every executed step, stalled or not, and wins over the instruction
         if side_en and c.side_dir:
@@ -1031,4 +1139,4 @@ class Engine:
         if stall:
             return
         self.delay = delay
-        self.pc = jump if jump is not None else self._next_pc()
+        self.pc = jump % PWORDS if jump is not None else self._next_pc()

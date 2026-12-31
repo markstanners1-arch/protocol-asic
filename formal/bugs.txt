@@ -1,0 +1,98 @@
+# planted bug, block, task that must FAIL with it (plant.py says what each is); a 4th word `noinv` runs it with the
+# helper invariants off, so the result names the rule itself.
+r1_side_dir      engine  r1_ff4_bmc   noinv
+r1_set_count     engine  r1_ff4_bmc   noinv
+r1c_no_release   engine  r2_ff4_bmc   noinv
+r2_mask_wide     engine  r2_ff4_bmc   noinv
+r2_side_base     engine  r2_ff4_bmc   noinv
+r3_wrap8         engine  r3nj_ff4_bmc noinv
+r3_fault         engine  r3_ff4_bmc   noinv
+r4_pdata_run     cluster r4_bmc       noinv
+r4_half_run      cluster r4_bmc       noinv
+r5_no_count      engine  r5_ff4_bmc   noinv
+r5_late          engine  r5_ff4_bmc   noinv
+r6_clear_wins    cluster r6_bmc       noinv
+r6_host_clr      cluster r6_bmc       noinv
+listen_ignored  engine  r1l_ff4      noinv
+stopped_flags   cluster r6real_prove
+stopped_flags   cluster r6stop_bmc
+patch_into_stopped  cluster x1_patch_bmc
+patch_wait_no_err    cluster x2_bmc       noinv
+err_lost_on_stop     cluster x2_bmc       noinv
+clear_writes_1      clear   r7_bmc       noinv
+clear_skips      clear   r7_bmc       noinv
+run_in_clear    clear   r7_bmc       noinv
+paddr_in_clear      clear   r7_bmc       noinv
+pdata_in_clear    clear   r7_bmc       noinv
+i_mux_highest    iso     iso_e1_bmc   noinv
+i_run_neighbour  iso     iso_e1_bmc   noinv
+i_clkdiv_all     iso     iso_e1_bmc   noinv
+i_flag_wrong     iso     iso_e1_bmc   noinv
+i_pop_any        iso     iso_e1_bmc   noinv
+i_jmp_pin        iso     iso_e1_bmc   noinv
+i_err_cross      iso     iso_e1_bmc   noinv
+i_sync_low       iso     iso_e1_bmc   noinv
+i_push_any       iso     iso_e1_bmc   noinv
+i_push_any       iso     iso_e0k_prove
+gf_wrong_channel   glitch_filter bmc noinv
+gf_no_restart      glitch_filter bmc noinv
+gf_slow_tick       glitch_filter bmc
+gf_reset_high      glitch_filter bmc
+fm_wrong_addr      fifo mem_prove noinv
+fm_read_always     fifo mem_prove
+ff_level           fifo m64_bmc
+ff_fdx_full        fifo m64_bmc
+ff_pull_empty      fifo m64_bmc
+ff_no_hold         fifo m64_bmc noinv
+ff_ring_addr       fifo m64_bmc noinv
+ff_rxq_addr        fifo m64_bmc noinv
+ff_pull_busy       fifo m64_bmc
+ff_refill_starved  fifo m64_bmc
+ff_ff4_skip        fifo ff4_bmc noinv
+hs_wrong_engine    host_spi bmc
+hs_addr_step       host_spi bmc
+hs_write_in_read   host_spi bmc
+hs_early_pop       host_spi bmc
+hs_miso_idle       host_spi bmc
+hs_miso_on_rise    host_spi bmc
+hs_load_late       host_spi rdata3
+pb_highest_wins    pinbank prove
+pb_irq_one_slot    pinbank prove
+pb_empty_slot      pinbank prove
+pb_decode_addr     pinbank prove
+pb_no_slot_sel     pinbank prove
+pb_prog_running    pinbank_nc bmc
+se_no_mid_edge     serialiser bmc
+se_early_start     serialiser bmc
+se_no_under        serialiser bmc
+se_bit_order       serialiser bmc
+se_pull_not_ready  serialiser bmc
+se_half_long       serialiser bmc noinv
+se_end_short       serialiser bmc
+rx_write_full      receiver bmc
+rx_mode_busy       receiver bmc
+rx_clear_state     receiver bmc
+rx_count           receiver bmc
+rx_over_spurious   receiver bmc
+lp_rx_polarity     loop s0n1
+lp_rx_shift        loop s0n1
+lp_rx_gap          loop s0n1
+lp_no_sfd          loop s0n1
+lp_manch_inverted  loop s0n1
+hs_pdata_step      host_spi bmc
+rx_cap_ready       receiver bmc
+rx_cap_count       receiver bmc
+rx_cap_listens     receiver bmc
+pb_read_wrong      pinbank prove
+pb_run_alias       pinbank_nc bmc
+pb_irqen_alias     pinbank prove
+pb_irq_no_flags    pinbank prove
+pb_pop_status      pinbank prove
+pb_pop_status      rdfree bmc
+ch_filter_alias    chip bmc1
+ch_sig_alias       chip bmc1
+ch_any_cluster     chip bmc1
+ch_id_wrong        chip bmc1
+r1c_no_release     chip prove
+mc_mode_busy       fifo m64_bmc noinv
+# Run on its own, 54 minutes, so not in all.sh:   BUG=ch_sig_on_pop bash formal/run.sh chip_deep

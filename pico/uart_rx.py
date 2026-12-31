@@ -9,11 +9,16 @@ Set MODE below, or run both. PASS only if every byte came back exactly.
 """
 import time
 from machine import UART, Pin
-from chip_host import Chip, wrap_reg, ENG_A, ENG_B, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_TX, R_RX, R_STATUS
-from programs import PROGRAMS
+from chip_host import Chip, ENG_A, ENG_B, R_OUTCFG, R_TX, R_RX
 
-MODE = "both"                 # "loop", "pico" or "both"
-CHIP_HZ = 12_000_000
+try:
+    MODE
+except NameError:
+    MODE = "both"                 # "loop", "pico" or "both"
+try:
+    CHIP_HZ
+except NameError:
+    CHIP_HZ = 50_000_000                   # the Mojo v3 (instruction set v1.0); 40_000_000 the Colorlight i9
 RX_PIN = 0
 chip = Chip(CHIP_HZ)
 ok = True
@@ -24,27 +29,14 @@ def clkdiv_for(baud):
 
 
 def setup_rx(baud):
-    words, wb, wt = PROGRAMS["uart_rx"]
-    chip.stop(ENG_B)
-    chip.load_program(ENG_B, words)
-    chip.write(ENG_B, R_CLKDIV, clkdiv_for(baud))
-    chip.write(ENG_B, R_WRAP, wrap_reg(0, wb, wt))
-    chip.write(ENG_B, R_OUTCFG, 0)
-    chip.write(ENG_B, R_MISC, 1 << 12)                       # in_right: LSB first
-    chip.write(ENG_B, R_INCFG, RX_PIN | (RX_PIN << 5))       # in_base = jmp_pin = the RX pin
+    chip.setup(ENG_B, "uart_rx", clkdiv_for(baud), in_right=True, in_base=RX_PIN, jmp_pin=RX_PIN)   # LSB first
     chip.drain(ENG_B)
     chip.start(ENG_B)
 
 
 def setup_tx(baud):
-    words, wb, wt = PROGRAMS["uart_tx"]
-    chip.stop(ENG_A)
-    chip.load_program(ENG_A, words)
-    chip.write(ENG_A, R_CLKDIV, clkdiv_for(baud))
-    chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-    chip.write(ENG_A, R_OUTCFG, RX_PIN | (1 << 5) | (RX_PIN << 10))         # out_base, out_count 1, set_base
-    chip.write(ENG_A, R_MISC, 1 | (RX_PIN << 3) | (1 << 8) | (1 << 10) | (1 << 11))   # set_count 1, side_base, side_count 1, side_opt, out_right
-    chip.write(ENG_A, R_INCFG, 0)
+    chip.setup(ENG_A, "uart_tx", clkdiv_for(baud), out_base=RX_PIN, out_count=1, set_base=RX_PIN, set_count=1,
+               side_base=RX_PIN, out_right=True)
     chip.start(ENG_A)
 
 
@@ -75,8 +67,8 @@ def report(name, sent, got):
 def loopback():
     print("==== 1. loopback: engine A transmits on pin 0, engine B receives on pin 0 ====")
     for baud in (9600, 19200, 57600, 115200):
+        setup_tx(baud)                                        # first, so the line idles high before B listens
         setup_rx(baud)
-        setup_tx(baud)
         msg = [(i * 73 + 5) & 0xFF for i in range(32)] + list(b"Hi Mark")
         got = []
         for i in range(0, len(msg), 4):                       # bursts of four: the FIFOs are four deep

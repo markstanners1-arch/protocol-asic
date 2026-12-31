@@ -1,0 +1,30 @@
+# R7, the power-on clear (cluster_props.sv), on the real cluster with the clear in force: bash formal/run.sh clear [task]
+[tasks]
+r7_bmc       r7 bmc
+r7_prove     r7 prove
+
+[options]
+bmc: mode bmc
+prove: mode prove
+r7_bmc: depth 80
+r7_prove: depth 4
+
+[engines]
+bmc: smtbmc bitwuzla
+prove: smtbmc boolector
+
+[script]
+plugin -i slang
+read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v cluster_props.sv --top cluster_top -G NENG=3 -G TXDEPTH0=64 -G SER0=1
+prep -top cluster_top
+
+[files]
+src/cluster.v
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+cluster_props.sv
+r7: defs.svh defs/r7.svh

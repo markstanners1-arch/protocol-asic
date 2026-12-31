@@ -1,0 +1,25 @@
+[tasks]
+s0n1
+s0n2
+s1n1
+
+[options]
+mode bmc
+s0n1: depth 190
+s0n2: depth 222
+s1n1: depth 360
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+s0n1: read_slang serialiser.v receiver.v loop_props.sv --top loop_top -G N=1 -G S=0
+s0n2: read_slang serialiser.v receiver.v loop_props.sv --top loop_top -G N=2 -G S=0
+s1n1: read_slang serialiser.v receiver.v loop_props.sv --top loop_top -G N=1 -G S=1
+prep -top loop_top
+
+[files]
+src/serialiser.v
+src/receiver.v
+loop_props.sv

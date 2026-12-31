@@ -1,0 +1,44 @@
+# The chip's top level (chip_props.sv): the whole chip as on Tiny Tapeout (4 engines, CRC = 0), engine 0 with the
+# 64-word buffer. Run with: bash formal/run.sh chip [task ...]
+[tasks]
+bmc     tt
+prove   tt
+cover   tt
+# a one-engine chip without the serialiser: the same top-level logic, small enough to run 76 clocks quickly (a whole
+# write transaction takes about 70); the planted bugs are run on this one
+bmc1    one
+
+[options]
+bmc: mode bmc
+bmc: depth 80
+bmc1: mode bmc
+bmc1: depth 76
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 85
+
+[engines]
+bmc: smtbmc bitwuzla
+bmc1: smtbmc bitwuzla
+prove: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+tt: read_slang chip.v host_spi.v glitch_filter.v cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v chip_props.sv --top chip_top
+one: read_slang chip.v host_spi.v glitch_filter.v cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v chip_props.sv --top chip_top -G NENG=1 -G SER0=0
+prep -top chip_top
+
+[files]
+src/chip.v
+src/host_spi.v
+src/glitch_filter.v
+src/cluster.v
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+chip_props.sv

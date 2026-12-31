@@ -1,0 +1,60 @@
+# Engine isolation (iso_props.sv): two whole clusters side by side, engine E the same in both, everything else free.
+# Run with: bash formal/run.sh iso [task ...]     The real cluster.v, the power-on clear in force, 4 engines
+# (as on the Tiny Tapeout chip), CRC units built. e1/e3: an engine with the 4-word TX FIFO; e0: engine 0 with the
+# serialiser, the receiver and the 64-word buffer.
+[tasks]
+iso_e1_bmc    e1 bmc
+iso_e1_prove  e1 prove
+iso_e3_prove  e3 prove
+iso_e0_bmc    e0 bmc
+iso_e0_prove  e0 prove
+iso_e1_cover  e1 cover
+iso_e0_cover  e0 cover
+iso_e0k_prove e0k prove
+# probes, each with one assumption dropped: expected FAIL (the interaction that assumption names is real)
+iso_noa2      noa2 bmc
+iso_noa3      noa3 bmc
+iso_noa4      noa4 bmc
+
+[options]
+bmc: mode bmc
+prove: mode prove
+cover: mode cover
+iso_e1_bmc: depth 5
+iso_e0_bmc: depth 5
+iso_e1_prove: depth 3
+iso_e3_prove: depth 3
+iso_e0_prove: depth 3
+iso_e1_cover: depth 6
+iso_e0_cover: depth 6
+iso_e0k_prove: depth 3
+iso_noa2: depth 4
+iso_noa3: depth 4
+iso_noa4: depth 4
+
+[engines]
+bmc: smtbmc bitwuzla
+prove: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+e1: read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v iso_props.sv --top iso_top -G NENG=4 -G E=1 -G TXDEPTH0=64 -G SER0=1
+e3: read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v iso_props.sv --top iso_top -G NENG=4 -G E=3 -G TXDEPTH0=64 -G SER0=1
+e0: read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v iso_props.sv --top iso_top -G NENG=4 -G E=0 -G TXDEPTH0=64 -G SER0=1
+e0k: read_slang -D MEMCUT cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v iso_props.sv --top iso_top -G NENG=4 -G E=0 -G TXDEPTH0=1024 -G SER0=1
+noa2: read_slang -D NOINV -D NOA2 cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v iso_props.sv --top iso_top -G NENG=4 -G E=1 -G TXDEPTH0=64 -G SER0=1
+noa3: read_slang -D NOINV -D NOA3 cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v iso_props.sv --top iso_top -G NENG=4 -G E=1 -G TXDEPTH0=64 -G SER0=1
+noa4: read_slang -D NOINV -D NOA4 cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v iso_props.sv --top iso_top -G NENG=4 -G E=1 -G TXDEPTH0=64 -G SER0=1
+e0k: cutpoint w:*.e.tx_mem.txmem.q
+prep -top iso_top
+
+[files]
+src/cluster.v
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+iso_props.sv

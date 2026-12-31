@@ -1,27 +1,29 @@
-"""Lead check for the loopback jumper TD+ (engine pin 1, Mojo hole 34) -> engine pin 19 (hole 74): engine A holds TD+ high,
-then low (set pindirs / set pins), engine B reads pins 15-19 (programs/read_pins.asm, in_base 15) each time.
-Run:  pwsh D:/ProtocolASIC/pico/run.ps1 -Script jumper_check.py -Seconds 15 -Pre "CHIP_HZ=40_000_000" """
+"""Lead check for the loopback jumper TD+ (engine pin 1: Mojo hole 34, i9 P3 pin 14) -> engine pin 19 (Mojo hole 74, i9 P3
+pin 6): engine A holds TD+ high, then low (set pindirs / set pins), engine B reads pins 15-19 (programs/read_pins.asm,
+in_base 15) each time. Instruction set v1.0.
+Run:  pwsh D:/ProtocolASIC/pico/run.ps1 -Script jumper_check.py -Seconds 15 -Pre "CHIP_HZ=40_000_000"
+Model check (no hardware):  python model/pico_sim.py pico/jumper_check.py """
 import time
-from chip_host import Chip, wrap_reg, ENG_A, ENG_B, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_RX
-from programs import PROGRAMS
+from chip_host import Chip, ENG_A, ENG_B, R_RX, R_SERCFG
 try:
     CHIP_HZ
 except NameError:
     CHIP_HZ = 40_000_000
 chip = Chip(CHIP_HZ, 4_000_000)
-print("\n==== jumper check: TD+ (hole 34) -> engine pin 19 (hole 74) ====")
+print("\n==== jumper check: TD+ (engine pin 1) -> engine pin 19 ====")
 bad = 0
-pw, wb, wt = PROGRAMS["read_pins"]
-chip.stop(ENG_B)
-chip.load_program(ENG_B, pw)
-chip.write(ENG_B, R_CLKDIV, 0); chip.write(ENG_B, R_WRAP, wrap_reg(0, wb, wt))
-chip.write(ENG_B, R_OUTCFG, 0); chip.write(ENG_B, R_MISC, 0); chip.write(ENG_B, R_INCFG, 15)
-chip.write(ENG_A, 0x2B, 0)                       # serialiser off: the program's levels on the pins
+chip.setup(ENG_B, "read_pins", in_base=15)
+chip.write(ENG_A, R_SERCFG, 0)                   # serialiser off: the program's levels on the pins
+
+
+def hold(v):
+    """set pindirs, 1 (TD+) / set pins, v / here: jmp here   (model/asm.py, v1.0)"""
+    return {"words": [0x60008001, 0x60000000 | v, 0x00000002], "wrap_bottom": 0, "wrap_top": 2, "side_count": 0,
+            "side_dir": False, "fault": 0, "labels": {}}
+
+
 for v in (1, 0, 1, 0):
-    chip.stop(ENG_A)
-    chip.load_program(ENG_A, [0xC081, 0xC000 | v, 0x0002])   # set pindirs, 1 (TD+); set pins, v; jmp 2
-    chip.write(ENG_A, R_CLKDIV, 0); chip.write(ENG_A, R_WRAP, wrap_reg(0, 0, 2))
-    chip.write(ENG_A, R_OUTCFG, 1 | (1 << 5) | (1 << 10)); chip.write(ENG_A, R_MISC, 1); chip.write(ENG_A, R_INCFG, 0)
+    chip.setup(ENG_A, hold(v), out_base=1, out_count=1, set_base=1, set_count=1)
     chip.start(ENG_A)
     chip.stop(ENG_B); chip.start(ENG_B); time.sleep_ms(5)
     for _ in range(5):

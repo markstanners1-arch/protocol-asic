@@ -37,7 +37,7 @@ chip.load_program(ENG, words)
 chip.write(ENG, R_CLKDIV, round(CHIP_HZ * 1e-6) - 1)                     # one tick = 1 us
 chip.write(ENG, R_WRAP, wrap_reg(0, wb, wt))
 chip.write(ENG, R_OUTCFG, P | (4 << 5) | (P << 10))                       # out_base = set_base = 8, out_count 4
-chip.write(ENG, R_MISC, 5 | ((P + 5) << 3) | (1 << 8) | (1 << 10))        # set_count 5, E side-set on 13 (opt), MSB first
+chip.write(ENG, R_MISC, 5 | ((P + 5) << 3) | (1 << 8))        # set_count 5, E side-set on 13 (opt), MSB first
 chip.drain(ENG)
 chip.start(ENG)
 time.sleep_ms(50)                                                         # the display's 40 ms after power-up

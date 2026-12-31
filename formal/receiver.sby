@@ -1,0 +1,26 @@
+[tasks]
+bmc
+prove
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 50
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 60
+
+[engines]
+bmc: smtbmc bitwuzla
+prove: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang receiver.v receiver_props.sv --top receiver_top
+prep -top receiver_top
+
+[files]
+src/receiver.v
+receiver_props.sv

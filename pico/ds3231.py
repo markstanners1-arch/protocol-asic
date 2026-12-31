@@ -23,27 +23,24 @@ The test, in order, each line with its expected readback:
   6. SET_TIME: only if set (a tuple (year, month, day, hours, minutes, seconds, weekday 1-7)), the time is written and OSF cleared
 Run:  pwsh D:/ProtocolASIC/pico/run.ps1 -Script ds3231.py -Seconds 20"""
 import time
-from chip_host import Chip, wrap_reg, ENG_A, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_TX, R_RX, R_FILTER
-from programs import PROGRAMS, LABELS
+from chip_host import Chip, ENG_A, R_TX, R_RX, R_FILTER
+from programs import LABELS
 
 try: SET_TIME
 except NameError: SET_TIME = None      # e.g. (2026, 11, 5, 14, 30, 0, 4) = Thursday 5 Nov 2026 14:30:00 (weekday 1 = Monday by this script's convention)
-CHIP_HZ = 12_000_000
+try:
+    CHIP_HZ
+except NameError:
+    CHIP_HZ = 50_000_000                   # the Mojo v3 (instruction set v1.0); 40_000_000 the Colorlight i9
 SCL, SDA = 2, 3
 RTC, EEPROM, OTHER = 0x68, 0x57, 0x50
 MEM, HIGH, N = 0x0010, 0x0FF0, 8      # the AT24C32 is 4 KB: 0x0FF0 is its top page; 0x7FF0 would alias onto 0x0FF0
 
 chip = Chip(CHIP_HZ)
 L = LABELS["i2c_master"]
-words, wb, wt = PROGRAMS["i2c_master"]
-chip.stop(ENG_A)
 chip.write(ENG_A, R_FILTER, 0)
-chip.load_program(ENG_A, words)
-chip.write(ENG_A, R_CLKDIV, round(CHIP_HZ / (10 * 100000)) - 1)                 # 10 ticks a bit: 100 kHz
-chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-chip.write(ENG_A, R_OUTCFG, SDA | (1 << 5) | (SDA << 10))                        # out and set = SDA
-chip.write(ENG_A, R_MISC, 1 | (SCL << 3) | (1 << 8) | (1 << 10) | (1 << 13))     # set_count 1, side-set SCL (directions)
-chip.write(ENG_A, R_INCFG, SDA)
+chip.setup(ENG_A, "i2c_master", round(CHIP_HZ / (10 * 100000)) - 1,             # 10 ticks a bit: 100 kHz
+           out_base=SDA, out_count=1, set_base=SDA, set_count=1, side_base=SCL, in_base=SDA)   # side-set SCL (directions)
 chip.drain(ENG_A)
 chip.start(ENG_A)
 time.sleep_ms(5)

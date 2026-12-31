@@ -1,0 +1,31 @@
+# The one-engine chip of chip.sby (task bmc1) for 140 clocks: room for a write and then a read in a second
+# transaction. Not in all.sh: it is here for the planted bug ch_sig_on_pop (a read of SIG rewrites it), whose
+# counterexample is at clock 132 and takes 54 minutes to find and write out.
+#   BUG=ch_sig_on_pop bash formal/run.sh chip_deep
+[tasks]
+bmc1d
+
+[options]
+mode bmc
+depth 140
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang chip.v host_spi.v glitch_filter.v cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v chip_props.sv --top chip_top -G NENG=1 -G SER0=0
+prep -top chip_top
+
+[files]
+src/chip.v
+src/host_spi.v
+src/glitch_filter.v
+src/cluster.v
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+chip_props.sv

@@ -1,0 +1,66 @@
+# The v1.0 cluster's safety rules (cluster_props.sv): 3 engines, engine 0 with the serialiser, receiver and the
+# 64-word buffer. Run with: bash formal/run.sh cluster [task ...]
+# run.sh takes the power-on clear as done here (clearing tied 0 in the work copy), so the program stores start with any
+# contents and RUN works from the first clock; the clear itself is proved in clear.sby (R7).
+[tasks]
+r4_bmc       r4 bmc
+r4_prove     r4 prove
+r6_bmc       r6 bmc cut
+r6_prove     r6 prove cut
+r6stop_bmc   r6stop bmc
+r6hold_bmc   r6hold bmc
+r6_cover     r6cov cover
+r6real_prove r6real prove
+x1_patch_bmc x1 bmc
+x1_prove     x1 prove
+x2_bmc       x2 bmc
+x2_prove     x2 prove
+x2_cover     x2 cover
+
+[options]
+bmc: mode bmc
+prove: mode prove
+cover: mode cover
+r4_bmc: depth 20
+r4_prove: depth 4
+r6_bmc: depth 30
+r6_prove: depth 4
+r6stop_bmc: depth 8
+r6hold_bmc: depth 10
+r6_cover: depth 12
+r6real_prove: depth 4
+x1_patch_bmc: depth 12
+x1_prove: depth 4
+x2_bmc: depth 20
+x2_prove: depth 4
+x2_cover: depth 16
+
+[engines]
+bmc: smtbmc bitwuzla
+prove: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang cluster.v engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v cluster_props.sv --top cluster_top -G NENG=3 -G TXDEPTH0=64 -G SER0=1
+# the R6 model: every engine's flag requests are cut free (any pattern on any clock)
+cut: cutpoint w:dut.e_fset w:dut.e_fclr
+prep -top cluster_top
+
+[files]
+src/cluster.v
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+cluster_props.sv
+r4: defs.svh defs/r4.svh
+r6: defs.svh defs/r6.svh
+r6cov: defs.svh defs/r6cov.svh
+r6stop: defs.svh defs/r6stop.svh
+r6real: defs.svh defs/r6real.svh
+x1: defs.svh defs/x1.svh
+x2: defs.svh defs/x2.svh
+r6hold: defs.svh defs/r6hold.svh

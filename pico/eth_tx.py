@@ -1,50 +1,63 @@
-"""Frames from engine 0's serialiser (ISA v0.3) on the Mojo "ser" build, sent from the Pico, for the logic analyser or scope.
-Settings may be set before the file runs:  pico/run.ps1 -Script eth_tx.py -Pre "MODE='dali'"
-    MODE     'eth'  (default) a minimum Ethernet frame, programs/eth_tx.asm, Manchester, differential, end marker, FCS
-                    appended (0xEDB88320 / 0xFFFFFFFF, complemented, skip 4 preamble words), LSB first; half-bit HALF_US
-             'dali' one 16-bit word 0xFE51, programs/ser_tx.asm, Manchester, differential, end marker, no CRC, MSB first,
-                    half-bit 416.67 us (DALI's 1200 bit/s)
-             'full' the Ethernet frame at 10 Mbit/s: half-bit 50 ns, needs CHIP_HZ 40e6 (the clk40 build): SERDIV 1
-             'leads' no frames: TD+ high / TD- low, then TD+ low / TD- high, then both low, HOLD_S (8) seconds each,
-                    for checking the analyser leads
-    CHIP_HZ  50_000_000 (default) or 40_000_000
-    HALF_US  the eth half-bit in us (default 1.0: SERDIV 49 at 50 MHz, 500 kbit/s)
-    FRAMES, PERIOD_MS   how many frames and how far apart (defaults per mode below)
-Pins: TD+ = engine pin 1 (Mojo shield hole 34), TD- = engine pin 2 (hole 35); both low between frames.
-Every frame: count and words pushed in one SPI burst; afterwards SERSTAT must read 0 (FIFO empty, not busy, no underrun)
-and the chip's CRC register must equal the CRC of the bytes after the preamble (not complemented). Prints PASS or FAIL.
-The bytes sent are printed as one hex line for docs/bench/decode_manchester.py --expect.
+"""Ethernet frames from engine 0's serialiser into a USB Ethernet adapter (instruction set v1.0), sent from the Pico.
+The frame: a minimum broadcast frame (destination ff:ff:ff:ff:ff:ff, source 02:00:00:00:00:01, type 0x88b5, payload
+0x30..0x5d, 60 bytes), the FCS computed by the host (the Tiny Tapeout chip has no CRC unit), the preamble and SFD from
+the serialiser's hardware preamble; Manchester, differential, end marker, LSB first; programs/eth_tx.asm sends a link
+pulse every 16.4 ms between frames (its delays are for a 20 MHz chip clock: tick 50 ns, link pulse 100 ns).
+Settings may be set before the file runs:  pico/run.ps1 -Script eth_tx.py -Pre "CHIP_HZ=20_000_000; FRAMES=1000"
+    CHIP_HZ     20_000_000 (default: the i9's CLK=20 build, SERDIV 0 = exactly 10 Mbit/s), 40_000_000 (SERDIV 1)
+    MODE        'full' (default) 10 Mbit/s: the half-bit must be a whole number of clocks of 50 ns, else FAIL
+                'slow' half-bit HALF_US (default 1.0 us, 500 kbit/s), for a logic analyser
+                'leads' no frames: TD+ high / TD- low, then TD+ low / TD- high, then both low, HOLD_S (8) seconds each;
+                        STEP=1, 2 or 3 holds one of them until the next run (meter at leisure)
+    FRAMES      frames to send (default 1000); 0 = no frames, link pulses only, engine A left running (bring the link
+                up first: the adapter shows Up, then run again with FRAMES)
+    PERIOD_MS   one frame every PERIOD_MS (default 20: more than the 16.4 ms link pulse interval is not needed, a frame
+                is itself activity, but the old rule "PERIOD_MS > 17" is kept)
+    LEAD_MS     link pulses only for this long before the first frame (default 0)
+    LOOP        1 (default): full duplex, the chip's own receiver checks every frame through the jumper TD+ (engine pin
+                1) -> engine pin 19 (i9: P3 pin 14 -> P3 pin 6); the jumper may stay in with the adapter connected.
+                0: transmit only (no jumper), only the serialiser's state is checked
+Pins: TD+ = engine pin 1 (i9 P3 pin 14, D2), TD- = engine pin 2 (i9 P3 pin 13, B1); both low between frames.
+Every frame: count and words pushed in one SPI burst; afterwards the serialiser idle with no underrun, and (LOOP) the
+frame caught whole. The PC's count: Get-NetAdapterStatistics on the adapter before and after (received broadcast
+packets rise by FRAMES). Prints PASS or FAIL for the chip's side.
+Model check (no hardware):  python model/pico_sim.py pico/eth_tx.py CHIP_HZ=20_000_000 [FAULT=tx_bit]
 """
 import time
-from chip_host import Chip, wrap_reg, ENG_A, ENG_B, R_CTRL, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_STATUS
-from programs import PROGRAMS
+from chip_host import (Chip, ENG_A, ENG_B, R_TX, R_STATUS, R_SERCFG, R_SERDIV, R_SERSTAT, R_RXCFG, R_RXGAP, R_RXSTAT,
+                       R_RXDATA, SER_KEY)
 
-R_TX = 0x26
-R_SERCFG, R_SERDIV, R_CRCPOLY_LO, R_CRCPOLY_HI, R_CRCINIT_LO, R_CRCINIT_HI = 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30
-R_CRC_LO, R_CRC_HI, R_SERSTAT = 0x31, 0x32, 0x33
-TDP = 1                                         # TD+ = engine pin 1, TD- = engine pin 2
+TDP, RXPIN, FDX = 1, 19, 0x0100
+SERCFG = 0x020F                     # enable, Manchester, differential, end marker, hardware preamble; host FCS
 
-try:
-    MODE
-except NameError:
-    MODE = "eth"
 try:
     CHIP_HZ
 except NameError:
-    CHIP_HZ = 50_000_000
+    CHIP_HZ = 20_000_000
+try:
+    MODE
+except NameError:
+    MODE = "full"
 try:
     HALF_US
 except NameError:
     HALF_US = 1.0
-DEF = {"eth": (30, 100), "dali": (20, 200), "full": (3000, 10), "leads": (0, 0)}[MODE]
 try:
     FRAMES
 except NameError:
-    FRAMES = DEF[0]
+    FRAMES = 1000
 try:
     PERIOD_MS
 except NameError:
-    PERIOD_MS = DEF[1]
+    PERIOD_MS = 20
+try:
+    LEAD_MS
+except NameError:
+    LEAD_MS = 0
+try:
+    LOOP
+except NameError:
+    LOOP = 1
 
 errors = 0
 
@@ -54,7 +67,8 @@ def check(what, got, want, fmt="0x%04X"):
     ok = got == want
     if not ok:
         errors += 1
-    print("  %-52s %s  %s" % (what, fmt % got, "ok" if ok else "WRONG, expected " + fmt % want))
+    print("  %-60s expect %8s  got %8s  %s" % (what, fmt % want, fmt % got, "ok" if ok else "WRONG"))
+    return ok
 
 
 def crc32(data):
@@ -66,120 +80,85 @@ def crc32(data):
     return c ^ 0xFFFFFFFF
 
 
+def words_le(b):
+    return [b[i] | (b[i + 1] << 8) for i in range(0, len(b), 2)]
+
+
 chip = Chip(CHIP_HZ, 4_000_000 if CHIP_HZ >= 32e6 else 1_000_000)
+cid = chip.chip_id()
 
 if MODE == "leads":
-    # analyser lead check: engine A holds TD+/TD- at fixed levels, HOLD_S seconds each (set pindirs, 3; set pins, v; jmp)
     try:
         HOLD_S
     except NameError:
         HOLD_S = 8
-    print("\n==== lead check: engine A holds engine pins 1 (TD+, hole 34) and 2 (TD-, hole 35) ====")
-    print("  chip ID 0x%04X" % chip.chip_id())
-    chip.stop(ENG_A)
-    chip.write(ENG_A, R_CLKDIV, 0)
-    chip.write(ENG_A, R_WRAP, wrap_reg(0, 0, 2))
-    chip.write(ENG_A, R_OUTCFG, TDP | (2 << 5) | (TDP << 10))
-    chip.write(ENG_A, R_MISC, 2)
-    chip.write(ENG_A, R_INCFG, 0)
-    chip.write(ENG_A, R_SERCFG, 0)
-    t0 = time.ticks_ms()
+    print("\n==== lead check: engine A holds engine pins 1 (TD+, i9 P3 pin 14) and 2 (TD-, i9 P3 pin 13) ====")
+    print("  chip ID 0x%04X" % cid)
     steps = ((1, "TD+ HIGH, TD- LOW"), (2, "TD+ LOW,  TD- HIGH"), (0, "both LOW"))
+    # set pindirs 3 / set pins v / here: jmp here (model/asm.py)
+    hold = lambda v: {"words": [0x60008003, 0x60000000 | v, 0x00000002], "wrap_bottom": 0, "wrap_top": 2,
+                      "side_count": 0, "side_dir": False, "fault": 0, "labels": {}}
     try:
-        STEP                                    # one step only, left held after the script ends (meter at leisure)
+        STEP
         v, what = steps[STEP - 1]
-        chip.stop(ENG_A)
-        chip.load_program(ENG_A, [0xC083, 0xC000 | v, 0x0002])
+        chip.setup(ENG_A, hold(v), set_base=TDP, set_count=2)
+        chip.write(ENG_A, R_SERCFG, 0)
         chip.start(ENG_A)
         print("  step %d held: %s (until the next run)" % (STEP, what))
         raise SystemExit
     except NameError:
         pass
+    t0 = time.ticks_ms()
     for v, what in steps:
-        chip.stop(ENG_A)
-        chip.load_program(ENG_A, [0xC083, 0xC000 | v, 0x0002])
+        chip.setup(ENG_A, hold(v), set_base=TDP, set_count=2)
+        chip.write(ENG_A, R_SERCFG, 0)
         chip.start(ENG_A)
-        print("  t = %5.1f s  step %d: %s for %d s" % (time.ticks_diff(time.ticks_ms(), t0) / 1000, (1, 2, 0).index(v) + 1,
-                                                   what, HOLD_S))
+        print("  t = %5.1f s  %s for %d s" % (time.ticks_diff(time.ticks_ms(), t0) / 1000, what, HOLD_S))
         time.sleep(HOLD_S)
     chip.stop(ENG_A)
-    print("\n==== PASS (lead check steps sent; read the analyser) ====")
+    print("\n==== PASS (lead check steps sent; read the meter or the scope) ====")
     raise SystemExit
 
-if MODE == "dali":
-    prog, half_s, lsb = "ser_tx", 1 / 2400, False
-    sercfg = 0x000F                             # enable, Manchester, differential, end marker
-    data = bytes((0xFE, 0x51))
-    words = [0xFE51]
-    crc_words = 0
-else:
-    prog, lsb = "eth_tx", True
-    half_s = 50e-9 if MODE == "full" else HALF_US * 1e-6
-    sercfg = 0x107F                             # enable, Manchester, differential, end marker, CRC append, complement,
-                                                # CRC watches SER, skip 4 words
-    preamble = bytes([0x55] * 7 + [0xD5])
-    header = bytes((0xFF,) * 6 + (0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x88, 0xB5))
-    payload = bytes(range(0x30, 0x30 + 46))
-    data = header + payload
-    raw = preamble + data
-    words = [raw[i] | (raw[i + 1] << 8) for i in range(0, len(raw), 2)]
-    crc_words = 2
-
+half_s = 50e-9 if MODE == "full" else HALF_US * 1e-6
 serdiv = round(CHIP_HZ * half_s) - 1
-half_clk = serdiv + 1
-half_ns = half_clk * 1e9 / CHIP_HZ
-nbits = 16 * len(words) + 32 * (crc_words // 2)
-frame_us = (2 * nbits + 6) * half_ns / 1000
-print("\n==== serialiser frames from the Pico: mode %s, chip %.0f MHz ====" % (MODE, CHIP_HZ / 1e6))
-if MODE == "full" and abs(half_clk * 1e9 / CHIP_HZ - 50) > 0.5:
-    print("  10 Mbit/s needs a whole number of clocks per 50 ns half-bit: not possible at %.0f MHz" % (CHIP_HZ / 1e6))
+half_ns = (serdiv + 1) * 1e9 / CHIP_HZ
+header = bytes((0xFF,) * 6 + (0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x88, 0xB5))
+data = header + bytes(range(0x30, 0x30 + 46))
+fcs = crc32(data)
+frame = data + fcs.to_bytes(4, "little")
+words = words_le(frame)
+frame_us = (2 * (64 + 16 * len(words)) + 6) * half_ns / 1000
+tick_ns = 1e9 / CHIP_HZ
+print("\n==== Ethernet frames into the adapter: mode %s, chip %.0f MHz, %s ====" %
+      (MODE, CHIP_HZ / 1e6, "checked by the chip's own receiver (jumper P3 14 -> P3 6)" if LOOP else "transmit only"))
+print("  chip ID 0x%04X" % cid)
+if serdiv < 0 or (MODE == "full" and abs(half_ns - 50) > 0.5):
+    print("  10 Mbit/s needs a whole number of clocks per 50 ns half-bit: not possible at %.1f MHz" % (CHIP_HZ / 1e6))
     print("\n==== FAIL (chip clock) ====")
     raise SystemExit
-print("  SERDIV %d: half-bit %d clocks = %.3f us, bit %.3f us (%.1f bit/s), %s first" %
-      (serdiv, half_clk, half_ns / 1000, 2 * half_ns / 1000, 1e9 / (2 * half_ns), "LSB" if lsb else "MSB"))
-print("  frame: %d words = %d bits%s, then the end marker 6 half-bits = %.3f us; on the pair for %.1f us" %
-      (len(words), nbits, " with the 32-bit FCS" if crc_words else "", 6 * half_ns / 1000, frame_us))
-if MODE != "dali":
-    fcs = crc32(data)
-    print("  preamble 55 x 7 + d5; destination ff:ff:ff:ff:ff:ff, source 02:00:00:00:00:01, type 0x88b5, payload 30..5d")
-    print("  FCS expected 0x%08X, on the wire (LSB first) %02x %02x %02x %02x" %
-          (fcs, fcs & 255, (fcs >> 8) & 255, (fcs >> 16) & 255, fcs >> 24))
-print("  sent (for --expect): " + "".join("%02x" % b for b in data))
-print("  TD+ engine pin 1 (hole 34), TD- engine pin 2 (hole 35)")
+print("  SERDIV %d: half-bit %d clocks = %.1f ns, %.3f Mbit/s; frame on the pair %.1f us (preamble, 64 bytes, TP_IDL)"
+      % (serdiv, serdiv + 1, half_ns, 500 / half_ns, frame_us))
+print("  link pulse %.0f ns every %.1f ms (eth_tx.asm: 2 ticks; 65535 polls of 5 ticks)" %
+      (2 * tick_ns, 65535 * 5 * tick_ns / 1e6))
+print("  frame: ff:ff:ff:ff:ff:ff <- 02:00:00:00:00:01, type 0x88b5, 46 bytes 30..5d, FCS 0x%08X (host)" % fcs)
 
-cid = chip.chip_id()
-print("  chip ID 0x%04X" % cid)
-chip.stop(ENG_A)
 chip.stop(ENG_B)
-pw, wb, wt = PROGRAMS[prog]
-chip.load_program(ENG_A, pw)
-chip.write(ENG_A, R_CLKDIV, 0)
-chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-outcfg = TDP | (2 << 5) | (TDP << 10)           # out_base 1, out_count 2, set_base 1
-misc = 2 | ((1 << 11) if lsb else 0)            # set_count 2, out_right for LSB first
-chip.write(ENG_A, R_OUTCFG, outcfg)
-chip.write(ENG_A, R_MISC, misc)
-chip.write(ENG_A, R_INCFG, 0)
-chip.write(ENG_A, R_SERCFG, sercfg)
+chip.setup(ENG_A, "eth_tx", out_base=TDP, out_count=2, set_base=TDP, set_count=2, out_right=True, in_right=True)
+chip.write(ENG_A, R_SERCFG, SERCFG)
 chip.write(ENG_A, R_SERDIV, serdiv)
-chip.write(ENG_A, R_CRCPOLY_LO, 0x8320); chip.write(ENG_A, R_CRCPOLY_HI, 0xEDB8)
-chip.write(ENG_A, R_CRCINIT_LO, 0xFFFF); chip.write(ENG_A, R_CRCINIT_HI, 0xFFFF)
-check("OUTCFG read back", chip.read(ENG_A, R_OUTCFG), outcfg)
-check("MISC read back", chip.read(ENG_A, R_MISC), misc)
-check("SERCFG read back (0 = no serialiser in this build)", chip.read(ENG_A, R_SERCFG), sercfg)
+chip.write(ENG_A, R_RXGAP, 3 * (serdiv + 1))                  # 3/4 bit in half-clocks
+check("SERCFG read back (0 = no serialiser in this build)", chip.read(ENG_A, R_SERCFG) & 0x7F, SERCFG & 0x7F)
 check("SERDIV read back", chip.read(ENG_A, R_SERDIV), serdiv, "%d")
-check("CRCPOLY read back", (chip.read(ENG_A, R_CRCPOLY_HI) << 16) | chip.read(ENG_A, R_CRCPOLY_LO), 0xEDB88320, "0x%08X")
-check("CRCINIT read back", (chip.read(ENG_A, R_CRCINIT_HI) << 16) | chip.read(ENG_A, R_CRCINIT_LO), 0xFFFFFFFF, "0x%08X")
 chip.start(ENG_A)
 time.sleep_ms(2)
+if LOOP:
+    chip.write(ENG_A, R_SERCFG, SERCFG | SER_KEY | FDX)       # keyed: full duplex (the engine must be running)
+    check("SERCFG [9:7]: hardware preamble, full duplex in force", (chip.read(ENG_A, R_SERCFG) >> 7) & 7, 0b110, "%d")
 check("engine A running, serialiser idle (STATUS [8], [14], [15])", chip.read(ENG_A, R_STATUS) & 0xC100, 0x0100)
-if FRAMES == 0 and MODE != "dali":
-    print("  no frames: engine A left running, a link pulse every 16 ms (until the next run)")
+if FRAMES == 0:
+    print("  no frames: engine A left running, a link pulse every %.1f ms (until the next run)" %
+          (65535 * 5 * tick_ns / 1e6))
     raise SystemExit
-try:
-    LEAD_MS                                     # link pulses only for this long first (a network card relinks)
-except NameError:
-    LEAD_MS = 0
 time.sleep_ms(LEAD_MS)
 
 burst = bytearray(2 + 2 * (1 + len(words)))
@@ -188,31 +167,49 @@ burst[0], burst[1] = c >> 8, c & 255
 for i, w in enumerate([len(words)] + words):
     burst[2 + 2 * i], burst[3 + 2 * i] = w >> 8, w & 255
 
-want_crc = (crc32(data) ^ 0xFFFFFFFF) if MODE != "dali" else None
 print("  sending %d frames, one every %d ms" % (FRAMES, PERIOD_MS))
-bad_stat, bad_crc, first = 0, 0, None
+bad_stat, caught, nothing, wrong_bits, first_bad, first_st = 0, 0, 0, 0, None, None
+t_start = time.ticks_ms()
 for n in range(FRAMES):
     t0 = time.ticks_ms()
+    if LOOP:
+        chip.write(ENG_A, R_RXCFG, RXPIN | 0x40 | 0x80)       # pin 19, both clock edges, arm (empties the ring)
     chip.cs(0); time.sleep_us(2)
     chip.spi.write(burst)
     time.sleep_us(2); chip.cs(1)
     time.sleep_us(int(frame_us) + 200)
-    while chip.read(ENG_A, R_SERSTAT) & 0x100 and time.ticks_diff(time.ticks_ms(), t0) < PERIOD_MS + 100:
+    while chip.read(ENG_A, R_STATUS) & 0x4000 and time.ticks_diff(time.ticks_ms(), t0) < PERIOD_MS + 100:
         pass
-    st = chip.read(ENG_A, R_SERSTAT)
-    crc = (chip.read(ENG_A, R_CRC_HI) << 16) | chip.read(ENG_A, R_CRC_LO)
-    if first is None:
-        first = (st, crc)
-    if st != 0:
+    if chip.read(ENG_A, R_STATUS) & 0xC000 or chip.read(ENG_A, R_SERSTAT) & 0x7F:
         bad_stat += 1
-    if want_crc is not None and crc != want_crc:
-        bad_crc += 1
+    if LOOP:
+        st = chip.read(ENG_A, R_RXSTAT)
+        if not st & 1 or st & 2:
+            nothing += 1
+            if first_st is None:
+                first_st = st
+        else:
+            got = [chip.read(ENG_A, R_RXDATA) for _ in range((st >> 8) & 0x7F)]
+            if got == words:
+                caught += 1
+            else:
+                wrong_bits += sum(bin(a ^ b).count("1") for a, b in zip(got, words)) + 16 * abs(len(got) - len(words))
+                if first_bad is None:
+                    first_bad = got
     while time.ticks_diff(time.ticks_ms(), t0) < PERIOD_MS:
         pass
-check("SERSTAT after frame 1 (FIFO level, busy, underrun)", first[0], 0)
-check("frames with SERSTAT not 0", bad_stat, 0, "%d")
-if want_crc is not None:
-    check("chip CRC register after frame 1 (= FCS not complemented)", first[1], want_crc, "0x%08X")
-    check("frames with a different CRC register", bad_crc, 0, "%d")
-chip.stop(ENG_A)
+secs = time.ticks_diff(time.ticks_ms(), t_start) / 1000
+print("  %d frames in %.1f s" % (FRAMES, secs))
+check("frames with the serialiser busy, underrun or words left after", bad_stat, 0, "%d")
+if LOOP:
+    check("frames caught whole by the chip's own receiver", caught, FRAMES, "%d")
+    if nothing or first_bad is not None:
+        print("  no frame caught: %d (first RXSTAT 0x%04X); wrong bits in the others: %d"
+              % (nothing, first_st or 0, wrong_bits))
+    if first_bad is not None:
+        print("  first wrong: " + " ".join("%04x" % w for w in first_bad))
+        print("  expected:    " + " ".join("%04x" % w for w in words))
+    chip.write(ENG_A, R_SERCFG, SERCFG | SER_KEY)            # back to transmit mode
+print("  the PC's side: received broadcast packets on the adapter should have risen by %d" % FRAMES)
+chip.start(ENG_A)                                              # left running: link pulses keep the link up
 print("\n==== %s (%d problems) ====" % ("FAIL" if errors else "PASS", errors))

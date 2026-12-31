@@ -1,0 +1,48 @@
+[tasks]
+mem_prove   mem  prove
+mem_cover   mem  cover
+ff4_bmc     ff4  bmc
+ff4_prove   ff4  prove
+ff4_cover   ff4  cover
+m64_bmc     m64  bmc
+m64_prove   m64  prove
+m64_cover   m64  cover
+m1k_bmc     m1k  bmc
+m1k_prove   m1k  prove
+
+[options]
+bmc: mode bmc
+prove: mode prove
+cover: mode cover
+mem: depth 6
+ff4_bmc: depth 30
+ff4_prove: depth 4
+ff4_cover: depth 30
+m64_bmc: depth 30
+m64_prove: depth 4
+m64_cover: depth 40
+m1k_bmc: depth 30
+m1k_prove: depth 4
+
+[engines]
+bmc: smtbmc bitwuzla
+prove: smtbmc boolector
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+mem: read_slang engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v fifo_props.sv --top fifo_mem_top
+ff4: read_slang engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v fifo_props.sv --top fifo_top -G SER=0 -G TXDEPTH=4
+m64: read_slang engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v fifo_props.sv --top fifo_top -G SER=1 -G TXDEPTH=64
+m1k: read_slang engine.v prog_mem.v fifo_mem.v serialiser.v receiver.v crc32.v fifo_props.sv --top fifo_top -G SER=1 -G TXDEPTH=1024
+mem: prep -top fifo_mem_top
+~mem: prep -top fifo_top
+
+[files]
+src/engine.v
+src/prog_mem.v
+src/fifo_mem.v
+src/serialiser.v
+src/receiver.v
+src/crc32.v
+fifo_props.sv

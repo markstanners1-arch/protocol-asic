@@ -8,28 +8,25 @@ A real device, not one of our own slaves. The test, in order:
   6. put the original 8 bytes back and check
 Set ADDR_BYTES before running if it is not an AT24C32/64 (2 address bytes); an AT24C01-16 uses 1. Both can be overridden by defining them first."""
 import time
-from chip_host import Chip, wrap_reg, ENG_A, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_TX, R_RX, R_FILTER
-from programs import PROGRAMS, LABELS
+from chip_host import Chip, ENG_A, R_TX, R_RX, R_FILTER
+from programs import LABELS
 
 try: ADDR_BYTES
 except NameError: ADDR_BYTES = 2          # 2 for AT24C32 and larger (the DS1307 module's), 1 for AT24C01-AT24C16
 try: MEM
 except NameError: MEM = 0x0010           # page aligned for 8, 16 and 32 byte pages
-CHIP_HZ = 12_000_000
+try:
+    CHIP_HZ
+except NameError:
+    CHIP_HZ = 50_000_000                   # the Mojo v3 (instruction set v1.0); 40_000_000 the Colorlight i9
 SCL, SDA = 2, 3
 N = 8
 
 chip = Chip(CHIP_HZ)
 L = LABELS["i2c_master"]
-words, wb, wt = PROGRAMS["i2c_master"]
-chip.stop(ENG_A)
 chip.write(ENG_A, R_FILTER, 0)
-chip.load_program(ENG_A, words)
-chip.write(ENG_A, R_CLKDIV, round(CHIP_HZ / (10 * 100000)) - 1)                 # 10 ticks a bit: 100 kHz
-chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-chip.write(ENG_A, R_OUTCFG, SDA | (1 << 5) | (SDA << 10))                        # out and set = SDA
-chip.write(ENG_A, R_MISC, 1 | (SCL << 3) | (1 << 8) | (1 << 10) | (1 << 13))     # set_count 1, side-set SCL (directions)
-chip.write(ENG_A, R_INCFG, SDA)
+chip.setup(ENG_A, "i2c_master", round(CHIP_HZ / (10 * 100000)) - 1,             # 10 ticks a bit: 100 kHz
+           out_base=SDA, out_count=1, set_base=SDA, set_count=1, side_base=SCL, in_base=SDA)   # side-set SCL (directions)
 chip.drain(ENG_A)
 chip.start(ENG_A)
 time.sleep_ms(5)

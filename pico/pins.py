@@ -1,20 +1,15 @@
 """Live levels of engine pins 0-15 as the chip sees them (programs/read_pins.asm on engine B, in_base 0): 1 = high. Prints on every change
 and once a second, for 20 s or until Ctrl-C. Handy for checking I2C (pins 2 = SCL, 3 = SDA: both must idle high through the pull-ups)."""
 import time
-from chip_host import Chip, wrap_reg, ENG_A, ENG_B, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_RX
-from programs import PROGRAMS
+from chip_host import Chip, ENG_A, ENG_B, R_RX
 
 try: BASE
 except NameError: BASE = 0
-chip = Chip()
-words, wb, wt = PROGRAMS["read_pins"]
-chip.stop(ENG_A); chip.stop(ENG_B)
-chip.load_program(ENG_B, words)
-chip.write(ENG_B, R_CLKDIV, 0)
-chip.write(ENG_B, R_WRAP, wrap_reg(0, wb, wt))
-chip.write(ENG_B, R_OUTCFG, 0)
-chip.write(ENG_B, R_MISC, 0)
-chip.write(ENG_B, R_INCFG, BASE)
+try: CHIP_HZ
+except NameError: CHIP_HZ = 40_000_000
+chip = Chip(CHIP_HZ)
+chip.stop(ENG_A)
+chip.setup(ENG_B, "read_pins", in_base=BASE)
 chip.drain(ENG_B)
 chip.start(ENG_B)
 print("==== pins %d..%d as the chip sees them (1 = high), 20 s ====" % (BASE, BASE + 15))

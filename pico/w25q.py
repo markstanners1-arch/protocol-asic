@@ -27,14 +27,17 @@ The test, in order, each line with its expected readback:
      with ERASE = True, after which the whole top sector must read FF again.
 Run:  pwsh D:/ProtocolASIC/pico/run.ps1 -Script w25q.py -Seconds 30        (set ERASE = True first for the erase)"""
 import time
-from chip_host import Chip, wrap_reg, ENG_A, R_CLKDIV, R_WRAP, R_OUTCFG, R_MISC, R_INCFG, R_TX, R_RX, R_FILTER
-from programs import PROGRAMS, LABELS
+from chip_host import Chip, ENG_A, R_TX, R_RX, R_FILTER
+from programs import LABELS
 
 try: ERASE
 except NameError: ERASE = False        # True: erase the top 4 KB sector at the end (wears the part: only when the FF regions run out)
-CHIP_HZ = 12_000_000
+try:
+    CHIP_HZ
+except NameError:
+    CHIP_HZ = 50_000_000                   # the Mojo v3 (instruction set v1.0); 40_000_000 the Colorlight i9
 BASE = 4                               # engine pins 4 SCK, 5 MOSI, 6 MISO, 7 CS = J4-14, 15, 16, 17
-CLKDIV = 1                             # SCK = CHIP_HZ / (6 * (CLKDIV + 1)) = 1 MHz
+CLKDIV = max(0, round(CHIP_HZ / 6e6) - 1)   # SCK = CHIP_HZ / (6 * (CLKDIV + 1)), about 1 MHz
 N = 16
 
 MAKERS = {0xEF: "Winbond", 0xC2: "Macronix", 0x20: "Micron/ST or XMC", 0xC8: "GigaDevice", 0x1C: "EON", 0xBF: "SST/Microchip",
@@ -43,15 +46,9 @@ WINBOND_TYPES = {0x40: "W25Q..JV/FV, 3 V SPI", 0x60: "W25Q..JW, 1.8 V part (not 
 
 chip = Chip(CHIP_HZ)
 L = LABELS["spi_master"]
-words, wb, wt = PROGRAMS["spi_master"]
-chip.stop(ENG_A)
 chip.write(ENG_A, R_FILTER, 0)
-chip.load_program(ENG_A, words)
-chip.write(ENG_A, R_CLKDIV, CLKDIV)
-chip.write(ENG_A, R_WRAP, wrap_reg(0, wb, wt))
-chip.write(ENG_A, R_OUTCFG, (BASE + 1) | (1 << 5) | (BASE << 10))        # out = MOSI (1 pin), set_base = SCK (4 pins)
-chip.write(ENG_A, R_MISC, 4 | (BASE << 3) | (1 << 8) | (1 << 10))         # set_count 4, side-set = SCK, 1 bit, optional
-chip.write(ENG_A, R_INCFG, BASE + 2)                                      # in = MISO
+chip.setup(ENG_A, "spi_master", CLKDIV, out_base=BASE + 1, out_count=1,  # out = MOSI (1 pin)
+           set_base=BASE, set_count=4, side_base=BASE, in_base=BASE + 2)  # set_base = SCK (4 pins), side-set SCK, in = MISO
 chip.drain(ENG_A)
 chip.start(ENG_A)
 time.sleep_ms(5)
