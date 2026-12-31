@@ -34,8 +34,8 @@ official score.
 | Process and size | IHP SG13CMOS5L 130 nm, Tiny Tapeout 8x4 tiles, die 1724 x 711 um |
 | The chip | 4 engines, 64 x 32-bit program each, SPI host port, ID 0x0034 |
 | Clock | laid out for 60 MHz |
-| Layout | 35,903 cells and 9 SRAM macros, 54.5 % full |
-| Timing | setup +0.618 ns at the slow corner; hold +0.245 ns at the fast corner |
+| Layout | 35,562 cells and 9 SRAM macros, 54.6 % full |
+| Timing | setup +0.821 ns at the slow corner; hold +0.239 ns at the fast corner |
 | Checks | routing, DRC, LVS and antenna all 0; Tiny Tapeout precheck 10 of 10 |
 | Bench | the same source on a Colorlight i9 FPGA at 35 MHz with a Raspberry Pi Pico 2 as host: 12 scripts pass |
 | Formal | 82 proof tasks pass; 92 planted bugs, all caught |
@@ -198,8 +198,8 @@ and 60 MHz.
 | Programs | 32 x 16 bits | 64 x 32 bits |
 | Engine A's buffer | 64 words | 1024 words |
 | Clock | 40 MHz | 60 MHz |
-| Cells | 25,457 | 35,903 |
-| Full | 46.5 % | 54.5 % |
+| Cells | 25,457 | 35,562 |
+| Full | 46.5 % | 54.6 % |
 
 **The routing fight.** The first v1.0 layout failed with 14,146 routing violations, and three attempts failed the
 same way. We stopped changing things and ran single-factor trials, one change at a time on the old, working design.
@@ -295,7 +295,7 @@ None of these was a design fault. Each one stopped the work until it was found.
 ## 9. What it does not do yet
 
 - **Speed.** Laid out for 60 MHz, benched at 35 MHz. No measurement at 60.
-- **Margins.** Hold +0.245 ns, setup +0.618 ns: clean, not generous.
+- **Margins.** Hold +0.239 ns, setup +0.821 ns: clean, not generous.
 - **Model only on v1.0:** CAN and the I2C slave on one chip, 1-Wire, keypad, infra-red, DALI, the LCD.
   Several were benched on the earlier chip.
 - **Not yet benched on v1.0:** Ethernet into a real adapter, the USB tap, a 1518-byte frame at the full line rate.

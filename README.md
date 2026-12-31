@@ -37,11 +37,11 @@ This page describes the chip as submitted: instruction set v1.0, ID 0x0034. Resu
 
 | Build | Cells | Utilisation | Setup slack | Hold slack (fast corner) | Checks |
 |---|---|---|---|---|---|
-| v1.0, 8x4 tiles, 60 MHz | 35,903 + 9 SRAM macros | 54.5 % | +0.618 ns slow, +5.97 ns typical, +8.44 ns fast | +0.245 ns | route DRC, KLayout DRC, LVS, antenna 0; gate-level test and precheck pass |
+| v1.0, 8x4 tiles, 60 MHz | 35,562 + 9 SRAM macros | 54.6 % | +0.821 ns slow, +5.52 ns typical, +8.16 ns fast | +0.239 ns | route DRC, KLayout DRC, LVS, antenna 0; gate-level test and precheck pass |
 
 Block placement: engine A's buffer in the bottom-left corner; each engine's two program macros, one on the bottom edge
-and one on the top. The local LibreLane flow (WSL Ubuntu, LibreLane 3.1.0.dev4, the Tiny Tapeout support tools)
-gives the same metrics as GitHub's run.
+and one on the top. The figures are from the Tiny Tapeout flow on GitHub (LibreLane 3.1.0),
+[run 52905945750](https://github.com/markstanners1-arch/ttihp-protocol-emulator/actions/runs/52905945750).
 
 ## Programs
 
